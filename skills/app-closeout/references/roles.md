@@ -41,10 +41,10 @@ Fields and privacy rules for Assets are in [ledger.md](ledger.md).
 
 - A tracked file that already answers most of a role's questions **is** that role's file, whatever its name. Add the missing answers there. Create the default file only when no tracked file fits.
 - One file may fill several roles. When it does, list it in each row.
-- An untracked or gitignored file does not exist for a new reader. Move the useful facts into a tracked file and fix links that point at it.
+- An untracked or gitignored file does not exist for a new reader. Leave it unopened, list links to it as wrong lines, and find its facts in tracked files or ask the owner.
 - Progress logs and session handoffs are linked, not extended.
 - State each fact once and link to it from elsewhere.
-- Keep existing sentences. List the ones that are wrong, with evidence, and change them after the owner approves.
+- Keep existing sentences.
 
 With several repositories, the **home repository** is the one that owns the backend. It holds Architecture, Operations and Assets for the whole app. Every other repository keeps its own README and Release file, plus one line linking to the home README.
 

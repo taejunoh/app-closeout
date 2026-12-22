@@ -15,9 +15,9 @@ The ledger lists what keeps the app alive outside its code. It records where con
 
 Korean headers: `항목 | 값 | 소유·보관 | 갱신일 | 출처 | 확인일`.
 
-- **Renews:** a date, `-` when it never renews, or `unknown`.
+- **Renews:** a date, `-` when it never renews, or `unknown` (`모름` in Korean).
 - **Source:** one of the four below, or `-` in an Unverified row.
-- **Checked:** the date someone last confirmed it.
+- **Checked:** the date someone last confirmed it, or `-` in an Unverified row.
 
 ## Sources
 
@@ -27,6 +27,8 @@ Korean headers: `항목 | 값 | 소유·보관 | 갱신일 | 출처 | 확인일`
 | ``ran: `command` (exit 0, 1a2b3c4)`` | This command ran at this commit | 90 days, or when the lockfile or README commands change |
 | `owner` | The owner said so | 180 days |
 | `console: name` | Someone read it in that console | 180 days |
+
+For a file in another repository, write `repo: [path](blob/HEAD URL)`.
 
 A likely default is not a source. "EAS usually manages the key" leaves the holder Unverified.
 
@@ -38,8 +40,8 @@ Include every row that applies, and mark what nobody knows.
 
 | Area | Items |
 |---|---|
-| iOS | Bundle ID, Team ID, App Store app ID, account holder, certificates or managed signing, subscription setup |
-| Android | Package name, Play account holder, Play App Signing status, upload key holder, service account name |
+| iOS | Bundle ID, Team ID, App Store app ID, store URL, account holder, certificates or managed signing, subscription setup |
+| Android | Package name, store URL, Play account holder, Play App Signing status, upload key holder, service account name |
 | Web | Domain, registrar, DNS, hosting account, deploy trigger |
 | Backend | Database and project name, backup location and retention, scheduled jobs |
 | Outside services | Payments, email, push, analytics: account holder, plan and cost |

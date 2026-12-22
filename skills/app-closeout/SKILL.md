@@ -5,21 +5,21 @@ description: "Write and verify the operating documents for a finished mobile or 
 
 # App Closeout
 
-Leave the app so that a **stranger** holding only fresh clones can deploy it, fix it and roll it back. Work in the user's language and write documents in the language the repository already uses.
+Leave the app so that a **stranger** holding only fresh clones can deploy it, fix it and roll it back. Work in the user's language. Write new documents in it too, and keep the existing language when adding to a file.
 
 Every fact in the documents has **evidence**: a tracked file, a command you ran, or the owner's word. Anything else is written as `**Unverified:** reason`. An honest gap is a good result, and a confident guess is the worst one.
 
-Deploys, rollbacks, restores, store submissions and secret changes are the owner's to run. Record their steps. Stay inside the repositories given, read tracked files, and leave key files and `.env` files unopened.
+Deploys, rollbacks, restores, store submissions and secret changes are the owner's to run. Record their steps. Stay inside the repositories given, read tracked files only, and leave key files and real `.env` files unopened. Tracked templates such as `.env.example` are fine.
 
 ## 1. Scope
 
-List every repository with its remote (strip any credentials from the URL), visibility and current commit. Look for siblings the code refers to, such as `file:../name` dependencies, and ask about any you were not given. Pick the home repository: the one that owns the backend.
+Read [references/roles.md](references/roles.md). List every repository with its remote (strip any credentials from the URL), visibility and current commit. Look for siblings the code refers to, such as `file:../name` dependencies, and ask about any you were not given. Pick the home repository as roles.md defines it. If none or several fit, propose one.
 
 Done when each repository has all three facts or "unknown", and the owner has confirmed the home repository or will in step 4.
 
 ## 2. Inspect
 
-Read [references/roles.md](references/roles.md) and [references/ledger.md](references/ledger.md). For each role question and ledger row, find the evidence in tracked files: manifests, app and build configuration, CI workflows, migrations, scheduled jobs, existing documents.
+Read [references/ledger.md](references/ledger.md). For each role question and ledger row, find the evidence in tracked files: manifests, app and build configuration, CI workflows, migrations, scheduled jobs, existing documents.
 
 - **Environment variables:** search with `git grep`, then follow every helper that reads one by name. Include CI and hosting configuration. Compare the list with what the documents mention.
 - **Documented commands:** compare each with the manifest that defines it.
@@ -33,9 +33,11 @@ Done when every question and row has evidence or sits on the ask list, and every
 
 Show the owner one table: role, file, what will be added. Under it, list existing lines that are wrong, each with evidence and the proposed replacement.
 
+Done when every role has a file and every wrong line has evidence. Approval comes in step 4.
+
 ## 4. Ask
 
-In the same message, ask at most 10 questions, only those the repositories cannot answer. Rank by what would hurt most if the owner disappeared: who holds the signing keys, how a backup is restored, who else can open the password manager, who holds each account, what renews when. Then stop and wait.
+In the same message, ask at most 10 questions, only those the repositories cannot answer. Rank by what would hurt most if the owner disappeared: who holds the signing keys, how a backup is restored, who else can open the password manager, who holds each account, what renews when. Always ask who else can open the password manager. Gaps beyond the ten become Unverified. Then stop and wait.
 
 Done when the owner has approved the map and line fixes, and answered. "I don't know" becomes Unverified.
 
@@ -49,10 +51,10 @@ Done when every role question and applicable ledger row is answered, linked or U
 
 Test the README as a stranger. Show the exact commands and get one yes, since installs use the network and run package scripts. Only do this for repositories the owner trusts.
 
-1. Clone each repository into a new temporary folder, keeping the original folder names so `file:../name` paths work. Place a sibling beside it only when the README says to.
+1. For each repository, make a separate temporary parent folder and clone the local repository into it at the commit from step 1, keeping the original folder name so `file:../name` paths work. Add a sibling to that parent only when the README says to.
 2. Copy the new and changed documents into the clones.
 3. Run only what the README says, with a temporary `HOME` and a minimal environment.
-4. If a command needs correcting, correct the README and start again from a new clone.
+4. If a README command is wrong, show the owner the correction and the new command. After a yes, fix it and restart from a new clone. If the code itself fails, leave it, record the failure and report the level reached.
 
 Report the highest level each repository reached:
 
@@ -70,4 +72,4 @@ Done when each repository has a level or a reason it has none, and the reread fi
 
 ## 7. Report
 
-Give three short lists that match the documents: **confirmed**, **unverified**, and **owner to-dos** with the most damaging gap first. Include each verification level with what it does not show, exposed data by path and kind, renewals within 60 days, and the next renewal date.
+Give three short lists that match the documents: **confirmed**, **unverified**, and **owner to-dos** with the most damaging gap first. If nobody else can open the password manager, that comes first. Include each verification level with what it does not show, exposed data by path and kind, renewals within 60 days, and the next renewal date.
