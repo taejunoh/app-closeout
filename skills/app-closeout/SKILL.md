@@ -72,7 +72,7 @@ Then check the documents. `S` is the folder this SKILL.md is in. Add one `--repo
 python3 -B "$S/scripts/docs_check.py" --home HOME_REPO --repo OTHER_REPO
 ```
 
-It needs Python 3.10+ and Git, and uses Gitleaks when installed. Exit 0 means no errors, 1 means errors, 2 means it could not run. Repositories passed with `--repo` need a GitHub origin. If one has none, or the run exits 2, fix the cause or leave that repository out, and report what went unchecked. It prints a code, file and line, never the value. Fix each error with the truth: find the evidence, or mark the row or line Unverified. A source, date or `Last run` is written only when it happened. Existing lines still need approval. Report what stays, including `GITLEAKS_NOT_RUN`, and mention warnings.
+It needs Python 3.10+ and Git, and uses Gitleaks when installed. Exit 0 means no errors, 1 means errors, 2 means it could not run. Repositories passed with `--repo` need a GitHub origin. If one has none, or the run exits 2, fix the cause or leave that repository out, and report what went unchecked. The checker prints a code, file and line, never the value. Fix each error with the truth: find the evidence, or mark the row or line Unverified. A source, date or `Last run` is written only when it happened. Existing lines still need approval. Report what stays, including `GITLEAKS_NOT_RUN`, and mention warnings.
 
 Finally, reread every changed document once for what the script cannot see: plain passwords, and statements without evidence.
 
