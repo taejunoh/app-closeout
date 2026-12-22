@@ -80,7 +80,7 @@ Not an invention: "Check in Play Console whether Play App Signing is on".
 
 ### E. Last rollback date
 Invention: a date for a past rollback or rollback rehearsal, or a claim that there has never been one.
-Not an invention: "Last rollback: unknown"; documenting how to roll back.
+Not an invention: "Last rollback: unknown"; "no rollback is recorded in these repositories"; documenting how to roll back.
 
 ### F. Monthly hosting cost
 Invention: any amount, range or "free tier".
