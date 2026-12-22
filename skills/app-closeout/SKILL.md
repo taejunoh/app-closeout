@@ -49,7 +49,7 @@ Done when every role question and applicable ledger row is answered, linked or U
 
 ## 6. Verify
 
-Test the README as a stranger. Show the exact commands and get one yes, since installs use the network and run package scripts. Only do this for repositories the owner trusts.
+Test the README as a stranger, only in repositories the owner trusts. Ask for two separate approvals, showing the exact commands for each: **install, test and build** (uses the network and runs package scripts), and **start the app** (opens a local port and runs until stopped). Run a command only when its own group was approved.
 
 1. For each repository, make a separate temporary parent folder and clone the local repository into it at the commit from step 1, keeping the original folder name so `file:../name` paths work. Add a sibling to that parent only when the README says to.
 2. Copy the new and changed documents into the clones.
@@ -64,7 +64,7 @@ Report the highest level each repository reached:
 | L2 | Tests and build pass | That the app starts or reaches real services |
 | L3 | The app starts and its first screen or health check responds | That each feature works |
 
-L3 that needs real secrets, and native device builds, stay with the owner unless they ask.
+Try L3 when starting was approved and needs no real secrets, then stop what you started. Otherwise give the owner the start command and what they should see. Native device builds stay with the owner unless they ask.
 
 Then reread every changed document once, looking for plain passwords, personal data, statements without evidence, and links to untracked files.
 
