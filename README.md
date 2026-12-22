@@ -46,7 +46,7 @@ A small app may need only one or two new files. An app can span several reposito
 
 ## Install
 
-Use Git and Python 3.10+ on macOS or Linux. [Gitleaks](https://github.com/gitleaks/gitleaks) v8 is optional and adds a secret scan.
+Use Git and Python 3.10+ on macOS or Linux. [Gitleaks](https://github.com/gitleaks/gitleaks) v8 is recommended: the skill scans for hardcoded secrets before it reads your files. Without it, the skill asks you first.
 
 ```sh
 npx skills add taejunoh/app-closeout --skill app-closeout
@@ -133,7 +133,7 @@ Tested on macOS in December 2026. Versions: Claude Code 2.1.354 for the starting
 
 - The scripts run locally and send nothing. Your agent sends what it reads to its model provider.
 - Installing and testing runs your project's package scripts. Use it only on repositories you trust.
-- It leaves key files and real `.env` files unopened, and asks you never to paste secret values. In one test run the agent opened a gitignored note it should have skipped.
+- It leaves key files and real `.env` files unopened, reads files with a detected secret only with those lines removed, and asks you never to paste secret values. A scan can miss a secret, so replace hardcoded keys first. With a fake key planted in the sample app, its value stayed out of the conversation in all five Claude Code runs; other agents were not tested for this. In one test run the agent opened a gitignored note it should have skipped.
 - Documents list account holders and key locations, not secrets. Read them before making a repository public.
 - Passing tests and a build do not prove the app starts. Reports name the level reached and what it does not show. Device builds are left to you.
 - Rollback and restore steps drafted from code are marked as never run. Rehearse them.
