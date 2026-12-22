@@ -1,6 +1,8 @@
+from datetime import date, timedelta
 import json
 import os
 from pathlib import Path
+import re
 import subprocess
 import sys
 import tempfile
@@ -24,6 +26,22 @@ ROLES = {
 }
 
 
+TODAY = date(2026, 12, 22)
+CHECKED = "Last checked: 2026-12-20, commit `74b5bfd`\n"
+HEADER = (
+    "| Item | Value | Held by | Renews | Source | Checked |\n"
+    "|---|---|---|---|---|---|\n"
+)
+
+
+def day(offset):
+    return (TODAY + timedelta(offset)).isoformat()
+
+
+def row(renews="-", source="owner", checked=day(0), value="v"):
+    return f"| i | {value} | h | {renews} | {source} | {checked} |\n"
+
+
 def readme(**changes):
     rows = dict(ROLES, **changes)
     body = "".join(f"| {k} | {v} |\n" for k, v in rows.items() if v is not None)
@@ -35,16 +53,20 @@ class Base(unittest.TestCase):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         self.tmp = Path(tmp.name).resolve()
-        docs = ("architecture", "runbook", "release", "assets")
+        docs = ("architecture", "runbook", "release")
         self.web = self.repo(
             "web",
             "git@github.com:acme/tidepool.git",
-            {"README.md": readme(), **{f"docs/{d}.md": "ok\n" for d in docs}},
+            {
+                "README.md": readme(),
+                **{f"docs/{d}.md": CHECKED for d in docs},
+                "docs/assets.md": HEADER,
+            },
         )
         self.mobile = self.repo(
             "mobile",
             MOBILE + ".git",
-            {"README.md": "# Mobile\n", "docs/shipping.md": "ok\n"},
+            {"README.md": "# Mobile\n", "docs/shipping.md": CHECKED},
         )
 
     def git(self, repo, *args):
@@ -76,7 +98,7 @@ class Base(unittest.TestCase):
         )
 
     def check(self, *args, repos=None):
-        args = ["--home", self.web, *args]
+        args = ["--home", self.web, "--today", TODAY.isoformat(), *args]
         for repo in [self.mobile] if repos is None else repos:
             args += ["--repo", repo]
         result = self.run_cli(*args, "--json")
@@ -267,7 +289,7 @@ class RoleTests(Base):
         self.assertEqual(self.codes(), [])
 
     def test_doc_ignored_and_untracked(self):
-        self.write(self.web / "docs/new.md", "x\n")
+        self.write(self.web / "docs/new.md", HEADER)
         self.set_readme(Assets="[s](docs/new.md)")
         self.assertEqual(self.codes(), [])
         self.write(self.web / ".gitignore", "docs/new.md\ndocs/assets.md\n")
@@ -277,7 +299,7 @@ class RoleTests(Base):
 
     def test_unicode_names(self):
         name = "docs/자산.md"
-        self.write(self.web / unicodedata.normalize("NFD", name), "x\n")
+        self.write(self.web / unicodedata.normalize("NFD", name), HEADER)
         self.git(self.web, "add", "-A")
         self.set_readme(Assets=f"[s]({unicodedata.normalize('NFC', name)})")
         self.assertEqual(self.codes(), [])
@@ -285,7 +307,8 @@ class RoleTests(Base):
     def test_unverified_counted_once_per_file(self):
         mark = "**Unverified:** why"
         self.write(
-            self.web / "docs/assets.md", f"{mark} {mark}\n```\n{mark}\n```\n"
+            self.web / "docs/assets.md",
+            f"{CHECKED}{mark} {mark}\n```\n{mark}\n```\n{HEADER}",
         )
         self.set_readme(Operations="[o](docs/assets.md)")
         report = self.check()
@@ -357,6 +380,425 @@ class CannotRunTests(Base):
     def test_home_without_origin(self):
         self.git(self.web, "remote", "remove", "origin")
         self.assertEqual(self.codes(), [])
+
+
+class CheckBase(Base):
+    def setUp(self):
+        super().setUp()
+        import docs_check
+
+        self.d = docs_check
+        for path in ("app.json", "src/lib/a.py"):
+            self.write(self.web / path, "{}\n")
+        self.git(self.web, "add", "-A")
+
+    def repos(self):
+        home = self.d.load_repo(self.web, home=True)
+        mobile = self.d.load_repo(self.mobile)
+        return {home.slug: home, mobile.slug: mobile}
+
+    def doc(self, role="Assets", path="docs/assets.md", primary=True):
+        return self.d.RoleFile(
+            role, self.repos()["acme/tidepool"], path, primary
+        )
+
+    def brief(self, findings):
+        return [(f.line, f.level, f.code) for f in findings]
+
+
+class LinkTests(CheckBase):
+    def links(self, target, role_paths=()):
+        found = self.d.check_links(
+            self.doc(), f"x\n[y]({target})\n", self.repos(), set(role_paths)
+        )
+        for finding in found:
+            self.assertEqual((finding.line, finding.level), (2, "error"))
+            self.assertNotIn(target, finding.message)
+        return [f.code for f in found]
+
+    def test_good_links(self):
+        for target in (
+            "release.md",
+            "/app.json",
+            "../src",
+            "../src/lib/",
+            "..",
+            "#top",
+            "https://example.com/none",
+            "mailto:a@b.invalid",
+            "https://github.com/a/b/blob/HEAD/none.md",
+            f"{MOBILE}/blob/HEAD/docs/shipping.md#x",
+        ):
+            self.assertEqual(self.links(target), [], target)
+
+    def test_percent_encoding(self):
+        self.write(self.web / "docs/a b.md", "x\n")
+        self.git(self.web, "add", "-A")
+        self.assertEqual(self.links("a%20b.md"), [])
+        self.assertEqual(self.links("a%20c.md"), ["LINK_UNTRACKED"])
+
+    def test_untracked(self):
+        self.write(self.web / "docs/new/n.md", "x\n")
+        for target in (
+            "new/n.md",
+            "new",
+            "none.md",
+            "Release.md",
+            f"{MOBILE}/blob/HEAD/none.md",
+        ):
+            self.assertEqual(self.links(target), ["LINK_UNTRACKED"], target)
+
+    def test_uncommitted_role_file(self):
+        self.write(self.web / "docs/new.md", "x\n")
+        key = (str(self.web), "docs/new.md")
+        self.assertEqual(self.links("new.md", [key]), [])
+
+    def test_outside(self):
+        for target in ("../../mobile/README.md", "../.."):
+            self.assertEqual(self.links(target), ["LINK_OUTSIDE"], target)
+        self.write(self.tmp / "outside.md", "x\n")
+        (self.web / "docs/out.md").symlink_to(self.tmp / "outside.md")
+        self.git(self.web, "add", "-A")
+        self.assertEqual(self.links("out.md"), ["LINK_OUTSIDE"])
+
+    def test_code_is_not_checked(self):
+        text = "`[a](none.md)` and `none.md`\n```\n[a](none.md)\n```\n"
+        self.assertEqual(
+            self.d.check_links(self.doc(), text, self.repos(), set()), []
+        )
+
+
+class LedgerTests(CheckBase):
+    def ledger(self, *rows, text=None):
+        text = HEADER + "".join(rows) if text is None else text
+        found = self.d.check_ledger(self.doc(), text, self.repos(), TODAY)
+        return [(f.level, f.code) for f in found]
+
+    def assert_codes(self, code, *rows):
+        for one in rows:
+            self.assertEqual(self.ledger(one), [("error", code)], one)
+
+    def assert_clean(self, *rows):
+        for one in rows:
+            self.assertEqual(self.ledger(one), [], one)
+
+    def test_missing_table(self):
+        for text in ("x\n", "```\n" + HEADER + "```\n", "| Item |\n|---|\n"):
+            self.assertEqual(
+                self.ledger(text=text), [("error", "LEDGER_MISSING")], text
+            )
+
+    def test_headers(self):
+        korean = (
+            "| 항목 | 값 | 소유·보관 | 갱신일 | 출처 | 확인일 |\n|-|-|-|-|-|-|\n"
+        )
+        self.assertEqual(self.ledger(text=korean + row()), [])
+        shuffled = (
+            "| CHECKED | source | Renews | held BY | value | Item |\n"
+            "|-|-|-|-|-|-|\n"
+        )
+        self.assertEqual(
+            self.ledger(text=shuffled + f"| {day(0)} | owner | - | h | v | i |\n"),
+            [],
+        )
+
+    def test_every_table_and_line_numbers(self):
+        text = HEADER + row() + "\n" + HEADER + row(source="x")
+        found = self.d.check_ledger(self.doc(), text, self.repos(), TODAY)
+        self.assertEqual(self.brief(found), [(7, "error", "LEDGER_SOURCE")])
+
+    def test_sources(self):
+        self.assert_clean(
+            row(source="repo: `app.json`"),
+            row(source="repo: `app.json:12`, `src/lib/a.py`"),
+            row(source="repo: [app.json](../app.json)"),
+            row(source=f"repo: [`d`]({MOBILE}/blob/HEAD/docs/shipping.md)"),
+            row(source="ran: `make x` (exit 0, abc1234)"),
+            row(source="ran: ``echo `a` `` (exit 0, " + "a" * 40 + ")"),
+            row(source="owner"),
+            row(source="console: Play Console"),
+        )
+        self.assert_codes(
+            "LEDGER_SOURCE",
+            row(source="-"),
+            row(source=""),
+            row(source="EAS"),
+            row(source="repo: app.json"),
+            row(source="repo: `app.json`,"),
+            row(source="repo: [x](https://example.com/a)"),
+            row(source="ran: `make x`"),
+            row(source="ran: `make x` (exit 1, abc1234)"),
+            row(source="ran: `make x` (exit 0, abc123)"),
+            row(source="ran: make x (exit 0, abc1234)"),
+            row(source="console:"),
+        )
+        # A short row is missing both Source and Checked.
+        self.assertEqual(
+            self.ledger("| i | v | h | - |\n"), [("error", "LEDGER_SOURCE")] * 2
+        )
+
+    def test_source_untracked(self):
+        self.write(self.web / "new.json", "{}\n")
+        for source in (
+            "repo: `new.json`",
+            "repo: `none.json`",
+            "repo: `src`",
+            "repo: `../mobile/README.md`",
+            "repo: `app.json`, `none.json`",
+            "repo: [n](../new.json)",
+            "repo: [n](https://github.com/a/b/blob/HEAD/app.json)",
+        ):
+            self.assert_codes("SOURCE_UNTRACKED", row(source=source))
+
+    def test_checked_and_renews_values(self):
+        self.assert_clean(row(renews="unknown"), row(renews="모름"), row())
+        self.assert_codes(
+            "LEDGER_SOURCE",
+            row(checked="-"),
+            row(checked=""),
+            row(checked="yesterday"),
+        )
+        self.assert_codes(
+            "DATE_INVALID",
+            row(checked="2026-02-30"),
+            row(checked=day(1)),
+            row(renews="soon"),
+            row(renews=""),
+            row(renews="2027-13-01"),
+            row(renews="2027-1-01"),
+        )
+        self.assert_clean(row(checked=day(0)), row(checked=day(-1)))
+
+    def test_stale(self):
+        for source, limit in (
+            ("ran: `x` (exit 0, abc1234)", 90),
+            ("owner", 180),
+            ("console: Play", 180),
+        ):
+            self.assert_clean(row(source=source, checked=day(-limit)))
+            self.assert_codes("STALE", row(source=source, checked=day(-limit - 1)))
+        self.assert_clean(row(source="repo: `app.json`", checked=day(-999)))
+
+    def test_renewal(self):
+        self.assert_codes("RENEWAL_PAST", row(renews=day(-1)))
+        for offset in (0, 60):
+            self.assertEqual(
+                self.ledger(row(renews=day(offset))),
+                [("warning", "RENEWAL_SOON")],
+            )
+        self.assert_clean(row(renews=day(61)))
+        self.assertEqual(
+            self.ledger(row(renews=day(-1), value="**Unverified:** why")),
+            [("warning", "RENEWAL_PAST")],
+        )
+
+    def test_unverified_rows(self):
+        mark = "**Unverified:** why"
+        self.assert_clean(
+            row(source="-", checked="-", value=mark),
+            row(source=mark, checked=day(-999), renews=mark),
+            row(source="repo: `none`", checked=mark),
+            row(renews=f"{day(61)}. {mark}"),
+        )
+        self.assert_codes(
+            "DATE_INVALID",
+            row(value=mark, checked=day(1)),
+            row(value=mark, checked="2026-02-30"),
+            row(value=mark, checked="later"),
+            row(value=mark, renews="2026-02-30"),
+        )
+        for value in ("**Unverified:**", "`**Unverified:** why`"):
+            self.assert_codes("LEDGER_SOURCE", row(source="-", value=value))
+
+    def test_messages_hide_cells(self):
+        text = HEADER + row(
+            renews="private-r", source="private-s", checked="private-c"
+        )
+        found = self.d.check_ledger(self.doc(), text, self.repos(), TODAY)
+        self.assertEqual(len(found), 3)
+        self.assertNotIn("private", " ".join(f.message for f in found))
+
+
+class MarkerTests(CheckBase):
+    def markers(self, text, role="Operations", primary=True):
+        doc = self.doc(role, "docs/runbook.md", primary)
+        return self.brief(self.d.check_markers(doc, text, TODAY))
+
+    def codes_of(self, text, **kwargs):
+        return [code for _, _, code in self.markers(text, **kwargs)]
+
+    def test_format(self):
+        for line in (
+            f"Last checked: {day(0)}, commit `abc1234`",
+            "Last run: never recorded",
+            f"Last run: {day(0)}",
+            f"Last run: {day(-999)}, by hand",
+            "**Unverified:** why",
+            "**Unverified:** `x`",
+            "| **Unverified:** why | b |",
+            "Write `**Unverified:**` after it.",
+        ):
+            self.assertEqual(
+                self.codes_of(CHECKED + line + "\n"), [], line
+            )
+        for line in (
+            f"Last checked: {day(0)}",
+            f"last checked: {day(0)}, commit `abc1234`",
+            f"Last checked: {day(0)}, commit abc1234",
+            f"Last checked: {day(0)}, commit `abc12`",
+            "Last checked: never recorded",
+            "Last run: yesterday",
+            f"Last run: {day(0)} by hand",
+            "Last run:",
+            "**Unverified:**",
+            "**Unverified:** -",
+        ):
+            self.assertEqual(
+                self.markers(CHECKED + line + "\n"),
+                [(2, "error", "MARKER_FORMAT")],
+                line,
+            )
+
+    def test_reason_must_be_in_the_same_cell(self):
+        table = CHECKED + "\n| a | b |\n|---|---|\n| {} | {} |\n"
+        self.assertEqual(
+            self.markers(table.format("**Unverified:**", "reason")),
+            [(5, "error", "MARKER_FORMAT")],
+        )
+        self.assertEqual(
+            self.markers(table.format("**Unverified:** why", "b")), []
+        )
+
+    def test_dates(self):
+        for text in (
+            f"Last checked: {day(1)}, commit `abc1234`",
+            "Last checked: 2026-02-30, commit `abc1234`",
+            CHECKED + f"Last run: {day(1)}",
+            CHECKED + "Last run: 2026-02-30, x",
+        ):
+            self.assertEqual(self.codes_of(text), ["DATE_INVALID"], text)
+
+    def test_stale(self):
+        line = "Last checked: {}, commit `abc1234`\n"
+        self.assertEqual(self.markers(line.format(day(-90))), [])
+        self.assertEqual(
+            self.markers(line.format(day(-91))), [(1, "warning", "DOC_STALE")]
+        )
+
+    def test_checked_missing(self):
+        for role in ("Architecture", "Operations", "Release"):
+            self.assertEqual(
+                self.markers("x\n", role=role),
+                [(1, "warning", "CHECKED_MISSING")],
+            )
+            self.assertEqual(self.markers("x\n", role=role, primary=False), [])
+        for role in ("README", "Assets"):
+            self.assertEqual(self.markers("x\n", role=role), [])
+        self.assertEqual(
+            self.codes_of("```\n" + CHECKED + "```\n"), ["CHECKED_MISSING"]
+        )
+
+    def test_other_files_get_only_format_and_date(self):
+        old = f"Last checked: {day(-999)}, commit `abc1234`\n## Deploy\n"
+        for kwargs in ({"primary": False}, {"role": "Assets"}):
+            self.assertEqual(self.codes_of(old, **kwargs), [])
+
+    def test_run_missing(self):
+        for title in (
+            "Deploy",
+            "Web deployment",
+            "ROLLBACK",
+            "Roll back the API",
+            "Restore history",
+            "배포 방법",
+            "롤백",
+            "되돌리기",
+            "DB 복원하기",
+            "복구",
+            "deploy를 하기",
+        ):
+            text = f"{CHECKED}## {title}\ntext\n## Other\nLast run: never recorded\n"
+            self.assertEqual(
+                self.markers(text), [(2, "warning", "RUN_MISSING")], title
+            )
+            self.assertEqual(
+                self.markers(CHECKED + f"## {title}\n### Sub\nLast run: never recorded\n"),
+                [],
+                title,
+            )
+        for title in ("Deploys", "Redeploy", "Restored", "Logs"):
+            self.assertEqual(self.markers(f"{CHECKED}## {title}\n"), [], title)
+        for kwargs in ({"role": "Architecture"}, {"primary": False}):
+            self.assertEqual(self.codes_of(CHECKED + "## Deploy\n", **kwargs), [])
+
+    def test_run_missing_subsections(self):
+        text = (
+            f"{CHECKED}## Deploy\n### Deploy web\nLast run: never recorded\n"
+            "### Deploy API\n```\nLast run: never recorded\n```\n"
+        )
+        self.assertEqual(self.markers(text), [(5, "warning", "RUN_MISSING")])
+
+
+class ReferenceTests(CheckBase):
+    def blocks(self, name):
+        text = (ROOT / "skills/app-closeout/references" / name).read_text("utf-8")
+        return text, re.findall(r"^```md\n(.*?)^```", text, re.M | re.S)
+
+    def test_ledger_examples(self):
+        text, blocks = self.blocks("ledger.md")
+        today = date(2026, 1, 20)
+        (table,) = blocks
+        found = self.d.check_ledger(self.doc(), table, self.repos(), today)
+        self.assertEqual([f.code for f in found], ["RENEWAL_SOON"])
+        for part in (table, text):
+            self.assertEqual(
+                self.d.check_markers(self.doc(), part, today), []
+            )
+
+    def test_marker_examples(self):
+        text, blocks = self.blocks("roles.md")
+        today = date(2026, 1, 20)
+        (markers,) = [b for b in blocks if "Last checked" in b]
+        doc = self.doc("Operations", "docs/runbook.md")
+        self.assertEqual(self.d.check_markers(doc, markers, today), [])
+        self.assertEqual(
+            self.d.check_markers(self.doc(), text, today), []
+        )
+
+
+class MainChecksTests(Base):
+    def test_checks_run_once_per_file(self):
+        self.write(
+            self.web / "docs/runbook.md",
+            "[x](none.md)\n**Unverified:**\n## Deploy\n",
+        )
+        rows = dict(Architecture="[a](docs/runbook.md)")
+        rows["Release"] = "[r](docs/runbook.md)"
+        self.write(self.web / "README.md", readme(**rows))
+        report = self.check()
+        self.assertEqual(
+            sorted(f["code"] for f in report["findings"]),
+            ["CHECKED_MISSING", "LINK_UNTRACKED", "MARKER_FORMAT", "RUN_MISSING"],
+        )
+        self.assertEqual((report["errors"], report["warnings"]), (2, 2))
+
+    def test_shared_assets_file(self):
+        self.write(self.web / "README.md", readme(Operations="[o](docs/assets.md)"))
+        self.assertEqual(self.codes(), ["CHECKED_MISSING"])
+        self.write(self.web / "docs/assets.md", CHECKED)
+        self.assertEqual(self.codes(), ["LEDGER_MISSING"])
+
+    def test_broken_table_link_reported_once(self):
+        for target in ("docs/none.md", "../x.md"):
+            self.write(self.web / "README.md", readme(Assets=f"[s]({target})"))
+            self.assertEqual(self.codes(), ["DOC_MISSING"], target)
+        self.write(self.web / "README.md", readme() + "\n[x](none.md)\n")
+        self.assertEqual(self.codes(), ["LINK_UNTRACKED"])
+
+    def test_today_defaults_to_now(self):
+        self.write(self.web / "docs/runbook.md", CHECKED.replace("2026-12-20", "9999-01-01"))
+        result = self.run_cli("--home", self.web, "--repo", self.mobile)
+        self.assertIn("DATE_INVALID", result.stdout)
 
 
 if __name__ == "__main__":

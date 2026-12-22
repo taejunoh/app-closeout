@@ -40,6 +40,29 @@ BLOB = re.compile(
     re.IGNORECASE,
 )
 UNVERIFIED = "**Unverified:**"
+LEDGER_HEADERS = (  # item, value, held by, renews, source, checked
+    ("item", "value", "held by", "renews", "source", "checked"),
+    ("항목", "값", "소유·보관", "갱신일", "출처", "확인일"),
+)
+DATE = r"\d{4}-\d{2}-\d{2}"
+# One `path` or [text](link) after "repo:".
+SOURCE_ITEM = r"`[^`]+`|\[[^\]]*\]\(\s*(?:<[^>]+>|[^)\s]+)\s*\)"
+REPO_SOURCE = re.compile(
+    rf"repo:\s*((?:{SOURCE_ITEM})(?:\s*,\s*(?:{SOURCE_ITEM}))*)", re.IGNORECASE
+)
+RAN_SOURCE = re.compile(
+    r"ran:\s*(`+)(?!`).+?(?<!`)\1\s*\(exit (\d+), [0-9a-f]{7,40}\)",
+    re.IGNORECASE,
+)
+READ_SOURCE = re.compile(r"owner|console:\s*.*\w.*", re.IGNORECASE)
+MARKER = re.compile(r"last (?:checked|run):", re.IGNORECASE)
+CHECKED_LINE = re.compile(rf"Last checked: ({DATE}), commit `[0-9a-f]{{7,40}}`")
+RUN_LINE = re.compile(rf"Last run: (?:never recorded|({DATE})(?:, .*\S)?)")
+PROCEDURE = re.compile(
+    r"(?<![a-z])(?:deploy|deployment|rollback|roll back|restore)(?![a-z])"
+    r"|배포|롤백|되돌리기|복원|복구",
+    re.IGNORECASE,
+)
 
 
 @dataclass(frozen=True, order=True)
@@ -332,17 +355,300 @@ def role_files(
     return list(files.values()), findings
 
 
+def iso_date(text: str) -> date:
+    if not re.fullmatch(DATE, text):
+        raise ValueError
+    return date.fromisoformat(text)
+
+
+def parse_date(text: str) -> date | None:
+    try:
+        return iso_date(text)
+    except ValueError:
+        return None
+
+
+def finding(doc: RoleFile, line: int, level: str, code: str, message: str):
+    return Finding(doc.repo.root.name, doc.path, line, level, code, message)
+
+
+def target_state(repo: Repo, path: str) -> str:
+    """Return "outside", "untracked", "folder" or "file" for a resolved path."""
+    if path == ".." or path.startswith("../"):
+        return "outside"
+    file = repo.root if path == "." else find_path(repo.root, path)
+    if file is None or not file.exists():
+        return "untracked"
+    if not inside(repo, file):
+        return "outside"
+    real = nfc(Path(os.path.realpath(file)).relative_to(repo.root).as_posix())
+    if file.is_file():
+        return "file" if real in repo.tracked else "untracked"
+    if real == "." or any(p.startswith(real + "/") for p in repo.tracked):
+        return "folder"
+    return "untracked"
+
+
+def check_links(
+    doc: RoleFile,
+    text: str,
+    repos: dict[str, Repo],
+    role_paths: set[tuple[str, str]],
+) -> list[Finding]:
+    findings = []
+    for line, content in visible_lines(text):
+        for number, target in enumerate(links(content), 1):
+            found = resolve(target, doc.path, doc.repo, repos)
+            if found is None:
+                continue
+            repo, path = found
+            state = target_state(repo, path)
+            if state == "outside":
+                code, problem = "LINK_OUTSIDE", "leaves the repository"
+            elif state == "untracked" and (str(repo.root), path) not in role_paths:
+                code, problem = "LINK_UNTRACKED", "points to nothing tracked"
+            else:
+                continue
+            findings.append(
+                finding(doc, line, "error", code, f"link {number} {problem}")
+            )
+    return findings
+
+
+def mask_code(text: str) -> str:
+    """Replace code spans, so that a quoted marker is not read as a marker."""
+    return CODE.sub("x", text)
+
+
+def is_unverified(cell: str) -> bool:
+    """True if the cell or line has the marker followed by a reason."""
+    parts = mask_code(cell).split(UNVERIFIED)[1:]
+    return any(re.search(r"\w", part) for part in parts)
+
+
+def cell_value(cell: str) -> str:
+    """The part of a date cell that stands before any Unverified marker."""
+    return mask_code(cell).split(UNVERIFIED)[0].strip(" .;,")
+
+
+def source_problem(
+    doc: RoleFile, source: str, repos: dict[str, Repo]
+) -> str | None:
+    """Return the code for a bad Source cell of a verified row, or None."""
+    ran = RAN_SOURCE.fullmatch(source)
+    if ran:
+        return None if int(ran[2]) == 0 else "LEDGER_SOURCE"
+    if READ_SOURCE.fullmatch(source):
+        return None
+    match = REPO_SOURCE.fullmatch(source)
+    if not match:
+        return "LEDGER_SOURCE"
+    for item in re.findall(SOURCE_ITEM, match[1]):
+        if item.startswith("`"):
+            path = re.sub(r":\d+$", "", item.strip("`").strip())
+            found = doc.repo, nfc(posixpath.normpath(path.lstrip("/")))
+        else:
+            target = LINK.search(item)
+            target = target[1] or target[2]
+            found = resolve(target, doc.path, doc.repo, repos)
+            if found is None:
+                # A repository that was not given cannot be looked into.
+                return (
+                    "SOURCE_UNTRACKED"
+                    if BLOB.fullmatch(re.split(r"[?#]", target)[0])
+                    else "LEDGER_SOURCE"
+                )
+        if target_state(*found) != "file":
+            return "SOURCE_UNTRACKED"
+    return None
+
+
+def check_row(
+    doc: RoleFile,
+    line: int,
+    row: dict[str, str],
+    unverified: bool,
+    repos: dict[str, Repo],
+    today: date,
+) -> list[Finding]:
+    findings = []
+
+    def add(code, message, level="error"):
+        findings.append(finding(doc, line, level, code, message))
+
+    renews = cell_value(row["renews"])
+    due = parse_date(renews)
+    if due:
+        days = (due - today).days
+        if days < 0:
+            level = "warning" if unverified else "error"
+            add("RENEWAL_PAST", "Renews: the date has passed", level)
+        elif days <= 60:
+            add("RENEWAL_SOON", "Renews: due within 60 days", "warning")
+    elif renews.lower() not in ("-", "unknown", "모름") and not (
+        not renews and is_unverified(row["renews"])
+    ):
+        add("DATE_INVALID", "Renews: not a date, - or unknown")
+
+    value = cell_value(row["checked"])
+    checked = parse_date(value)
+    if checked and checked > today:
+        add("DATE_INVALID", "Checked: the date is in the future")
+        checked = None
+    elif not checked and value not in ("", "-"):
+        if unverified or re.fullmatch(DATE, value):
+            add("DATE_INVALID", "Checked: not a date")
+        else:
+            add("LEDGER_SOURCE", "Checked: a date is required")
+    if unverified:
+        return findings
+    if value in ("", "-"):
+        add("LEDGER_SOURCE", "Checked: a date is required")
+
+    source = row["source"].strip()
+    problem = source_problem(doc, source, repos)
+    if problem == "SOURCE_UNTRACKED":
+        add(problem, "Source: a repo path is not tracked")
+    elif problem:
+        add(problem, "Source: missing or not one of the accepted forms")
+    elif checked and not REPO_SOURCE.fullmatch(source):
+        limit = 90 if RAN_SOURCE.fullmatch(source) else 180
+        if (today - checked).days > limit:
+            add("STALE", f"Checked: older than {limit} days")
+    return findings
+
+
+def check_ledger(
+    doc: RoleFile, text: str, repos: dict[str, Repo], today: date
+) -> list[Finding]:
+    findings = []
+    found = False
+    for _, header, rows in tables(text):
+        names = [h.strip("*_` ").lower() for h in header]
+        wanted = next(
+            (w for w in LEDGER_HEADERS if set(w) <= set(names)), None
+        )
+        if wanted is None:
+            continue
+        found = True
+        columns = [names.index(name) for name in wanted]
+        keys = LEDGER_HEADERS[0]
+        for line, row in rows:
+            values = {
+                key: row[column] if column < len(row) else ""
+                for key, column in zip(keys, columns)
+            }
+            unverified = any(is_unverified(cell) for cell in row)
+            findings += check_row(doc, line, values, unverified, repos, today)
+    if not found:
+        findings.append(
+            finding(doc, 1, "error", "LEDGER_MISSING", "no asset table")
+        )
+    return findings
+
+
+def check_markers(doc: RoleFile, text: str, today: date) -> list[Finding]:
+    findings = []
+
+    def add(line, code, message, level="error"):
+        findings.append(finding(doc, line, level, code, message))
+
+    in_table = {
+        line
+        for header, _, rows in tables(text)
+        for line in (header, *(n for n, _ in rows))
+    }
+    checked_lines, run_lines, headings = [], [], []
+    for number, line in visible_lines(text):
+        heading = HEADING.match(line)
+        if heading:
+            headings.append((number, len(heading[1]), heading[2] or ""))
+        for part in cells(line) if number in in_table else [line]:
+            reasons = mask_code(part).split(UNVERIFIED)[1:]
+            if not all(re.search(r"\w", reason) for reason in reasons):
+                add(number, "MARKER_FORMAT", "Unverified: a reason is required")
+        stripped = line.strip()
+        marker = MARKER.match(stripped)
+        if not marker:
+            continue
+        run = marker[0].lower() == "last run:"
+        (run_lines if run else checked_lines).append(number)
+        name = "Last run" if run else "Last checked"
+        match = (RUN_LINE if run else CHECKED_LINE).fullmatch(stripped)
+        if not match:
+            add(number, "MARKER_FORMAT", f"{name}: the line has the wrong form")
+        elif match[1]:
+            day = parse_date(match[1])
+            if day is None or day > today:
+                add(number, "DATE_INVALID", f"{name}: missing or future date")
+            elif not run and doc.primary and (today - day).days > 90:
+                if doc.role in ("Architecture", "Operations", "Release"):
+                    add(
+                        number,
+                        "DOC_STALE",
+                        "Last checked: older than 90 days",
+                        "warning",
+                    )
+    if not doc.primary or doc.role not in (
+        "Architecture",
+        "Operations",
+        "Release",
+    ):
+        return findings
+    if not checked_lines:
+        add(1, "CHECKED_MISSING", "no Last checked line", "warning")
+    if doc.role == "Architecture":
+        return findings
+    for index, (start, level, title) in enumerate(headings):
+        if not PROCEDURE.search(title):
+            continue
+        end = next(
+            (n for n, other, _ in headings[index + 1 :] if other <= level),
+            float("inf"),
+        )
+        if not any(start < n < end for n in run_lines):
+            add(
+                start,
+                "RUN_MISSING",
+                "no Last run line in this procedure section",
+                "warning",
+            )
+    return findings
+
+
+def check_documents(
+    files: list[RoleFile],
+    texts: dict[tuple[str, str], str],
+    repos: dict[str, Repo],
+    today: date,
+) -> list[Finding]:
+    """Run each check once per file, whatever number of roles it has."""
+    documents: dict[tuple[str, str], list[RoleFile]] = {}
+    for doc in files:
+        documents.setdefault((str(doc.repo.root), doc.path), []).append(doc)
+
+    def rank(doc):
+        # The role that asks the most of the file speaks for it.
+        if not doc.primary:
+            return 0
+        return {"Operations": 2, "Release": 2, "Architecture": 1}.get(doc.role, 0)
+
+    findings = []
+    for key, docs in documents.items():
+        text = texts[key]
+        findings += check_links(docs[0], text, repos, set(documents))
+        assets = next((d for d in docs if d.role == "Assets"), None)
+        if assets:
+            findings += check_ledger(assets, text, repos, today)
+        findings += check_markers(max(docs, key=rank), text, today)
+    return findings
+
+
 class Parser(argparse.ArgumentParser):
     def error(self, message):
         # argparse messages echo argument values, which may hold a remote URL.
         self.print_usage(sys.stderr)
         self.exit(2, f"{self.prog}: invalid arguments\n")
-
-
-def iso_date(text: str) -> date:
-    if not re.fullmatch(r"\d{4}-\d{2}-\d{2}", text):
-        raise ValueError
-    return date.fromisoformat(text)
 
 
 def load_all(home_path: Path, repo_paths: list[Path]):
@@ -373,12 +679,28 @@ def main(argv: list[str] | None = None) -> int:
     try:
         home, repos = load_all(args.home, args.repo)
         files, findings = role_files(home, repos)
-        documents = {(f.repo.root, f.path): f for f in files}
+        texts = {
+            (str(f.repo.root), f.path): read_text(f.repo, f.path) for f in files
+        }
         unverified = sum(
             line.count(UNVERIFIED)
-            for doc in documents.values()
-            for _, line in visible_lines(read_text(doc.repo, doc.path))
+            for text in texts.values()
+            for _, line in visible_lines(text)
         )
+        # The App docs table already reports its own broken links.
+        table_lines = {f.line for f in findings if f.code.startswith("DOC_")}
+        readme = home_readme(home)
+        findings += [
+            f
+            for f in check_documents(
+                files, texts, repos, args.today or date.today()
+            )
+            if not (
+                f.code.startswith("LINK_")
+                and (f.repo, f.path) == (home.root.name, readme)
+                and f.line in table_lines
+            )
+        ]
     except CannotRun as problem:
         print(f"cannot run: {problem}", file=sys.stderr)
         return 2
