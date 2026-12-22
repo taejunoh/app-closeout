@@ -18,7 +18,7 @@ An agent skill that fills the gaps in an app's operating documents, then checks 
 
 You finish an app. Six months later you need to roll it back, and nobody wrote down how, who holds the signing key, or when the domain renews. This skill reads the repositories, asks you only what the code cannot answer, and writes the missing parts into the documents you already have.
 
-It never guesses. What nobody knows is written as **Unverified**, so the gaps are visible before they hurt.
+The rule is evidence or nothing: what nobody knows is written as **Unverified**, so the gaps are visible before they hurt.
 
 <a id="demo"></a>
 
