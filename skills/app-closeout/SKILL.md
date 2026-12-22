@@ -4,3 +4,70 @@ description: "Write and verify the operating documents for a finished mobile or 
 ---
 
 # App Closeout
+
+Leave the app so that a **stranger** holding only fresh clones can deploy it, fix it and roll it back. Work in the user's language and write documents in the language the repository already uses.
+
+Every fact in the documents has **evidence**: a tracked file, a command you ran, or the owner's word. Anything else is written as `**Unverified:** reason`. An honest gap is a good result, and a confident guess is the worst one.
+
+Deploys, rollbacks, restores, store submissions and secret changes are the owner's to run. Record their steps. Stay inside the repositories given, read tracked files, and leave key files and `.env` files unopened.
+
+## 1. Scope
+
+List every repository with its remote (strip any credentials from the URL), visibility and current commit. Look for siblings the code refers to, such as `file:../name` dependencies, and ask about any you were not given. Pick the home repository: the one that owns the backend.
+
+Done when each repository has all three facts or "unknown", and the owner has confirmed the home repository or will in step 4.
+
+## 2. Inspect
+
+Read [references/roles.md](references/roles.md) and [references/ledger.md](references/ledger.md). For each role question and ledger row, find the evidence in tracked files: manifests, app and build configuration, CI workflows, migrations, scheduled jobs, existing documents.
+
+- **Environment variables:** search with `git grep`, then follow every helper that reads one by name. Include CI and hosting configuration. Compare the list with what the documents mention.
+- **Documented commands:** compare each with the manifest that defines it.
+- **Links:** compare each target with `git ls-files`. A gitignored target is missing for a stranger.
+- **Dates:** note every renewal or expiry. One within 60 days is a to-do.
+- **Exposed data:** note personal or secret data in tracked files by path and kind.
+
+Done when every question and row has evidence or sits on the ask list, and every variable name found is listed.
+
+## 3. Map
+
+Show the owner one table: role, file, what will be added. Under it, list existing lines that are wrong, each with evidence and the proposed replacement.
+
+## 4. Ask
+
+In the same message, ask at most 10 questions, only those the repositories cannot answer. Rank by what would hurt most if the owner disappeared: who holds the signing keys, how a backup is restored, who else can open the password manager, who holds each account, what renews when. Then stop and wait.
+
+Done when the owner has approved the map and line fixes, and answered. "I don't know" becomes Unverified.
+
+## 5. Write
+
+Fill the gaps in the mapped files, following the formats in both references. Add; change existing lines only where approved. Create the App docs table in the home README and the link home from every other repository. Leave all changes uncommitted.
+
+Done when every role question and applicable ledger row is answered, linked or Unverified.
+
+## 6. Verify
+
+Test the README as a stranger. Show the exact commands and get one yes, since installs use the network and run package scripts. Only do this for repositories the owner trusts.
+
+1. Clone each repository into a new temporary folder, keeping the original folder names so `file:../name` paths work. Place a sibling beside it only when the README says to.
+2. Copy the new and changed documents into the clones.
+3. Run only what the README says, with a temporary `HOME` and a minimal environment.
+4. If a command needs correcting, correct the README and start again from a new clone.
+
+Report the highest level each repository reached:
+
+| Level | Reached when | Does not show |
+|---|---|---|
+| L1 | Install succeeds | That the code works |
+| L2 | Tests and build pass | That the app starts or reaches real services |
+| L3 | The app starts and its first screen or health check responds | That each feature works |
+
+L3 that needs real secrets, and native device builds, stay with the owner unless they ask.
+
+Then reread every changed document once, looking for plain passwords, personal data, statements without evidence, and links to untracked files.
+
+Done when each repository has a level or a reason it has none, and the reread finds nothing left to fix.
+
+## 7. Report
+
+Give three short lists that match the documents: **confirmed**, **unverified**, and **owner to-dos** with the most damaging gap first. Include each verification level with what it does not show, exposed data by path and kind, renewals within 60 days, and the next renewal date.
