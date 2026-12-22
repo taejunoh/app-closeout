@@ -3,11 +3,15 @@ import json
 import os
 from pathlib import Path
 import re
+import secrets
+import shutil
+import string
 import subprocess
 import sys
 import tempfile
 import unicodedata
 import unittest
+from unittest import mock
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -42,6 +46,11 @@ def row(renews="-", source="owner", checked=day(0), value="v"):
     return f"| i | {value} | h | {renews} | {source} | {checked} |\n"
 
 
+def fake_token():
+    letters = string.ascii_letters + string.digits
+    return "gh" + "p_" + "".join(secrets.choice(letters) for _ in range(36))
+
+
 def readme(**changes):
     rows = dict(ROLES, **changes)
     body = "".join(f"| {k} | {v} |\n" for k, v in rows.items() if v is not None)
@@ -53,6 +62,10 @@ class Base(unittest.TestCase):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         self.tmp = Path(tmp.name).resolve()
+        # A clean stand-in, so results do not depend on an installed Gitleaks.
+        self.bin = self.tmp / "bin"
+        self.program(self.bin / "gitleaks", "/bin/cat >/dev/null\necho '[]'\n")
+        self.path = f"{self.bin}{os.pathsep}{os.environ['PATH']}"
         docs = ("architecture", "runbook", "release")
         self.web = self.repo(
             "web",
@@ -68,6 +81,11 @@ class Base(unittest.TestCase):
             MOBILE + ".git",
             {"README.md": "# Mobile\n", "docs/shipping.md": CHECKED},
         )
+
+    def program(self, path, body, shell="/bin/sh"):
+        self.write(path, f"#!{shell}\n{body}")
+        path.chmod(0o755)
+        return str(path)
 
     def git(self, repo, *args):
         subprocess.run(
@@ -92,7 +110,7 @@ class Base(unittest.TestCase):
     def run_cli(self, *args):
         return subprocess.run(
             [sys.executable, "-B", SCRIPT, *map(str, args)],
-            env=ENV,
+            env=dict(ENV, PATH=self.path),
             capture_output=True,
             text=True,
         )
@@ -799,6 +817,344 @@ class MainChecksTests(Base):
         self.write(self.web / "docs/runbook.md", CHECKED.replace("2026-12-20", "9999-01-01"))
         result = self.run_cli("--home", self.web, "--repo", self.mobile)
         self.assertIn("DATE_INVALID", result.stdout)
+
+
+class PrivacyTests(CheckBase):
+    def privacy(self, text, role="Assets"):
+        found = self.d.check_privacy(self.doc(role), text)
+        return [(f.line, f.level, f.code) for f in found]
+
+    def assert_found(self, code, *values):
+        for value in values:
+            found = self.d.check_privacy(self.doc(), f"x\ny {value} z\n")
+            self.assertEqual(self.brief(found), [(2, "error", code)], value)
+            self.assertNotIn(value, found[0].message)
+
+    def assert_allowed(self, *values):
+        for value in values:
+            self.assertEqual(self.privacy(f"y {value} z\n"), [], value)
+
+    def test_email(self):
+        at = "@"
+        self.assert_found(
+            "EMAIL",
+            "jane.doe" + at + "acme.co",
+            "jane+tag" + at + "mail.acme.io.",
+            "<jane" + at + "acme.co>",
+            "메일jane" + at + "acme.co로",
+            "gitx" + at + "acme.co",
+            "my-git" + at + "acme.co",
+            "supports" + at + "acme.co",
+            "a.support" + at + "acme.co",
+            "jane" + at + "example.co",
+            "jane" + at + "myexample.com",
+            "jane" + at + "test.io",
+        )
+        roles = (
+            "support privacy security legal hello contact info noreply "
+            "Support NoReply git"
+        ).split()
+        self.assert_allowed(*(name + at + "acme.co" for name in roles))
+        domains = (
+            "example.com EXAMPLE.org example.net mail.example.com acme.example "
+            "acme.test acme.invalid bot.iam.gserviceaccount.com"
+        ).split()
+        self.assert_allowed(*("jane" + at + domain for domain in domains))
+        self.assert_allowed(
+            "pkg@1.2.3",
+            "pkg@^1.2.3",
+            "pkg@1.2.3-beta.rc",
+            "@scope/name",
+            "@scope/name@2.0.0",
+            "actions/checkout@v4",
+            "icon@2x.png",
+            "icon-60@3x.jpg",
+        )
+
+    def test_home_path(self):
+        users, home = "/Us" + "ers/", "/ho" + "me/"
+        windows = "C:" + "\\Us" + "ers\\"
+        self.assert_found(
+            "HOME_PATH",
+            users + "jane",
+            f"`{users}jane/app`",
+            "file://" + users + "jane/a",
+            "PATH=/bin:" + users + "jane/bin",
+            home + "jdoe/x",
+            windows + "Jane\\app",
+            windows.replace("\\", "\\\\") + "Jane",
+            windows.replace("\\", "/") + "Jane",
+            users + "지은/app",
+            users + "username2",
+            home + "shared",
+        )
+        names = "you user username name me runner example You USER Runner".split()
+        self.assert_allowed(*(users + name + "/a" for name in names))
+        self.assert_allowed(*(home + name for name in names))
+        self.assert_allowed(*(windows + name for name in names))
+        self.assert_allowed(
+            users + "<you>/a",
+            users + "<your name>",
+            users + "$USER",
+            users + "Shared/a",
+            users + "shared",
+            users + "you.",
+            "~/app",
+            "https://acme.co" + home + "about",
+            "docs" + home + "intro.md",
+        )
+
+    def test_phone(self):
+        dash = "-".join
+        self.assert_found(
+            "PHONE",
+            "+82 " + dash(("10", "1234", "5678")),
+            "+82" + "1012345678",
+            "+1 (212) " + dash(("555", "0123")),
+            "+44 20 " + "7946 0958",
+            "+1234" + "5678",
+            "+12345678" + "9012345",
+            dash(("010", "1234", "5678")),
+            dash(("010", "1234", "5678")) + "로",
+            "010 " + "1234 5678",
+            "tel:" + dash(("011", "123", "4567")),
+            dash(("02", "123", "4567")),
+            dash(("031", "1234", "5678")),
+            dash(("070", "1234", "5678")),
+            dash(("212", "555", "0123")),
+            "(212) " + dash(("555", "0123")),
+            "1-" + dash(("212", "555", "0123")),
+            ".".join(("212", "555", "0123")),
+        )
+        self.assert_allowed(
+            "2026-12-22",
+            "2026-12-22 10:00:00 +0900",
+            "20261222",
+            "22/12/2026",
+            "v1.2.3",
+            "1.2.0+20261222.1",
+            "10.15.7.1234",
+            "+1.2.3",
+            "+1,234,567",
+            "+1234567",
+            "+1234567890123456",
+            "bed8473",
+            "0123456789abcdef0123456789abcdef01234567",
+            "1234567890",
+            "id6478123456",
+            "App Store ID 6478123456",
+            "192.168.100.200",
+            "255.255.255.255:8080",
+            "550e8400-e29b-41d4-a716-446655440000",
+            "12345678-1234-1234-1234-123456789012",
+            "00000000-0000-0010-1234-567800000000",
+            "localhost:3000",
+            "ports 3000-3005",
+            "build 2026122201",
+            "version 12 (345)",
+            "01012345678901234",
+            "-".join(("212", "555", "01234")),
+            "-".join(("2026", "212", "555", "0123")),
+        )
+
+    def test_levels_code_blocks_and_one_per_line(self):
+        value = "jane" + "@" + "acme.co"
+        phone = "010-" + "1234-5678"
+        text = f"```\n{value} {value} {phone} {phone}\n```\n`{value}`\n"
+        self.assertEqual(
+            sorted(self.privacy(text)),
+            [(2, "error", "EMAIL"), (2, "error", "PHONE"), (4, "error", "EMAIL")],
+        )
+        for role in ("README", "Architecture", "Operations", "Release"):
+            self.assertEqual(
+                self.privacy(value, role), [(1, "warning", "EMAIL")], role
+            )
+
+
+class SecretTests(CheckBase):
+    def stub(self, output="[]", status=0):
+        self.log = self.tmp / "log.json"
+        body = f"""import json, os, sys
+config = sys.argv[sys.argv.index("--config") + 1]
+with open({str(self.log)!r}, "w") as log:
+    json.dump({{
+        "argv": sys.argv[1:],
+        "cwd": os.getcwd(),
+        "files": os.listdir("."),
+        "config": open(config).read(),
+        "stdin": sys.stdin.buffer.read().decode("utf-8"),
+        "env": [k for k in os.environ if k.startswith("GITLEAKS_")],
+    }}, log)
+print({output!r})
+print("noise on stderr", file=sys.stderr)
+sys.exit({status})
+"""
+        return self.program(self.tmp / "stub/gitleaks", body, sys.executable)
+
+    def scan(self, gitleaks, text="text\n", role="Assets"):
+        return self.d.scan_secrets(self.doc(role), text, gitleaks)
+
+    def test_command(self):
+        with mock.patch.dict(os.environ, {"GITLEAKS_CONFIG": "x"}):
+            self.assertEqual(self.scan(self.stub(), "한글\nline\n"), [])
+        seen = json.loads(self.log.read_text())
+        config = seen["argv"][2]
+        self.assertEqual(
+            seen["argv"],
+            [
+                "stdin", "--config", config, "--redact=100",
+                "--exit-code", "23", "--no-banner", "--no-color",
+                "--log-level", "error", "--ignore-gitleaks-allow",
+                "--report-format", "json", "--report-path", "-",
+            ],
+        )
+        self.assertEqual(seen["config"], "[extend]\nuseDefault = true\n")
+        self.assertEqual(seen["stdin"], "한글\nline\n")
+        self.assertEqual((seen["files"], seen["env"]), ([], []))
+        self.assertNotEqual(Path(seen["cwd"]), Path(config).parent)
+        self.assertFalse(Path(seen["cwd"]).exists())
+        self.assertFalse(Path(config).exists())
+
+    def test_clean(self):
+        for output in ("[]", "null"):
+            self.assertEqual(self.scan(self.stub(output)), [], output)
+
+    def test_findings(self):
+        hidden = fake_token()
+        items = [
+            {"RuleID": "github-pat", "StartLine": 3, "Secret": hidden},
+            {"RuleID": "other_rule", "StartLine": 3, "Match": hidden},
+            {"RuleID": "bad rule " + hidden, "StartLine": 5},
+        ]
+        gitleaks = self.stub(json.dumps(items), 23)
+        for role, level in (("Assets", "error"), ("README", "error")):
+            found = self.scan(gitleaks, role=role)
+            self.assertEqual(
+                self.brief(found), [(3, level, "SECRET"), (5, level, "SECRET")]
+            )
+            self.assertIn("github-pat", found[0].message)
+            self.assertNotIn("bad", found[1].message)
+            self.assertNotIn(hidden, repr(found))
+
+    def test_not_run(self):
+        good = [{"RuleID": "r", "StartLine": 1}]
+        for output, status in (
+            ("[]", 1),
+            ("[]", 23),
+            ("null", 23),
+            (json.dumps(good), 0),
+            (json.dumps(good), 1),
+            ("", 0),
+            ("not json", 0),
+            ("{}", 0),
+            ("0", 0),
+            ("{}", 23),
+            ('["x"]', 23),
+            ('[{"RuleID": "r"}]', 23),
+            ('[{"StartLine": 1}]', 23),
+        ):
+            found = self.scan(self.stub(output, status))
+            self.assertEqual(
+                self.brief(found),
+                [(1, "error", "GITLEAKS_NOT_RUN")],
+                (output, status),
+            )
+            self.assertNotIn("noise", found[0].message)
+        broken = self.program(self.tmp / "broken", "", "/no/such/shell")
+        for gitleaks in (None, str(self.tmp / "absent"), broken):
+            self.assertEqual(
+                [f.code for f in self.scan(gitleaks)], ["GITLEAKS_NOT_RUN"]
+            )
+
+    def test_timeout(self):
+        error = subprocess.TimeoutExpired("gitleaks", 60)
+        doc = self.doc()
+        with mock.patch.object(
+            self.d.subprocess, "run", side_effect=error
+        ) as run:
+            found = self.d.scan_secrets(doc, "x", "gitleaks")
+        self.assertEqual([f.code for f in found], ["GITLEAKS_NOT_RUN"])
+        self.assertEqual(run.call_args.kwargs["timeout"], 60)
+
+
+class MainScanTests(Base):
+    NOT_RUN = ("web", "README.md", "error", "GITLEAKS_NOT_RUN")
+
+    def found(self):
+        return [
+            (f["repo"], f["path"], f["level"], f["code"])
+            for f in self.check()["findings"]
+        ]
+
+    def test_failure_is_reported_once(self):
+        self.program(self.bin / "gitleaks", "/bin/cat >/dev/null\nexit 1\n")
+        self.assertEqual(self.found(), [self.NOT_RUN])
+
+    def test_missing_gitleaks(self):
+        only_git = self.tmp / "only-git"
+        self.program(only_git / "git", f'exec "{shutil.which("git")}" "$@"\n')
+        self.path = str(only_git)
+        self.assertEqual(self.found(), [self.NOT_RUN])
+
+    def test_each_file_is_scanned_once(self):
+        log = self.tmp / "count"
+        self.program(
+            self.bin / "gitleaks",
+            f"/bin/cat >/dev/null\necho run >> '{log}'\necho '[]'\n",
+        )
+        self.write(
+            self.web / "README.md", readme(Operations="[o](docs/release.md)")
+        )
+        self.check()
+        # web: README, architecture, release, assets; mobile: README, shipping
+        self.assertEqual(len(log.read_text().split()), 6)
+
+    def test_privacy_levels_and_shared_file(self):
+        value = "jane" + "@" + "acme.co"
+        self.write(self.web / "docs/architecture.md", f"{CHECKED}{value}\n")
+        self.write(self.web / "docs/assets.md", f"{CHECKED}{value}\n{HEADER}")
+        self.write(
+            self.web / "README.md", readme(Operations="[o](docs/assets.md)")
+        )
+        report = self.check()
+        self.assertEqual(
+            [(f["path"], f["level"], f["code"]) for f in report["findings"]],
+            [
+                ("docs/architecture.md", "warning", "EMAIL"),
+                ("docs/assets.md", "error", "EMAIL"),
+            ],
+        )
+        self.assertNotIn(value, json.dumps(report))
+
+
+@unittest.skipUnless(shutil.which("gitleaks"), "gitleaks is not installed")
+class RealGitleaksTests(Base):
+    def test_cannot_be_hidden(self):
+        self.path = os.environ["PATH"]
+        token = fake_token()
+        self.write(
+            self.web / ".gitleaks.toml",
+            "[extend]\nuseDefault = true\n[allowlist]\n"
+            'regexes = [".*"]\npaths = [".*"]\n',
+        )
+        self.write(
+            self.web / ".gitleaksignore",
+            "docs/runbook.md:github-pat:2\n:github-pat:2\nstdin:github-pat:2\n",
+        )
+        self.write(
+            self.web / "docs/runbook.md",
+            f"{CHECKED}key = {token}  # gitleaks:allow\n",
+        )
+        report = self.check()
+        self.assertEqual(
+            [(f["path"], f["line"], f["code"]) for f in report["findings"]],
+            [("docs/runbook.md", 2, "SECRET")],
+        )
+        self.assertIn("github-pat", report["findings"][0]["message"])
+        args = ("--home", self.web, "--repo", self.mobile)
+        for result in (self.run_cli(*args), self.run_cli(*args, "--json")):
+            self.assertEqual(result.returncode, 1)
+            self.assertNotIn(token, result.stdout + result.stderr)
 
 
 if __name__ == "__main__":

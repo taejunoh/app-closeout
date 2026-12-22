@@ -9,8 +9,10 @@ import os
 from pathlib import Path
 import posixpath
 import re
+import shutil
 import subprocess
 import sys
+import tempfile
 import unicodedata
 from urllib.parse import unquote
 
@@ -62,6 +64,44 @@ PROCEDURE = re.compile(
     r"(?<![a-z])(?:deploy|deployment|rollback|roll back|restore)(?![a-z])"
     r"|배포|롤백|되돌리기|복원|복구",
     re.IGNORECASE,
+)
+EMAIL = re.compile(
+    r"(?<![A-Za-z0-9._%+-])([A-Za-z0-9._%+-]+)@"
+    r"((?:[A-Za-z0-9-]+\.)+[A-Za-z]{2,})(?![A-Za-z0-9-])"
+)
+ROLE_ADDRESSES = frozenset(
+    "git support privacy security legal hello contact info noreply".split()
+)
+SAFE_DOMAIN = re.compile(
+    r"(?:.+\.)?example\.(?:com|org|net)|.+\.(?:example|test|invalid)"
+    r"|.+\.iam\.gserviceaccount\.com"
+    r"|v?\d+\.\d+\.\d+[.-].*"  # a package version: pkg@1.2.3-beta.rc
+    r"|.+\.(?:png|jpe?g|gif|webp|svg|ico|heic)",  # icon@2x.png
+    re.IGNORECASE,
+)
+HOME_PATH = re.compile(
+    r"(?:(?<![\w.~-])/(?:(Users)|home)/|(?<![A-Za-z0-9])[A-Za-z]:(?:\\{1,2}|/)Users"
+    r"(?:\\{1,2}|/))(\w[\w.-]*)"
+)
+PLACEHOLDERS = frozenset("you user username name me runner example".split())
+# A "+" and groups of digits; the digits are counted afterwards.
+PLUS_PHONE = re.compile(
+    r"(?<![\w+.])\+[1-9]\d*(?:(?:[ -]?\(\d{1,4}\)[ -]?|[ -])\d+)*(?![\w]|[.,]\d)",
+    re.ASCII,
+)
+LOCAL_PHONE = re.compile(
+    r"(?<![\w.+-])(?:"
+    r"01[016789]([ .-])\d{3,4}\1\d{4}"  # Korean mobile
+    r"|0(?:2|3[1-3]|4[1-4]|5[1-5]|6[1-4]|70)-\d{3,4}-\d{4}"  # Korean landline
+    r"|(?:1[ .-])?(?:\([2-9]\d\d\) ?\d{3}[ .-]|[2-9]\d\d([.-])\d{3}\2)\d{4}"  # US
+    r")(?![\w]|[.-]\d)",
+    re.ASCII,
+)
+RULE_ID = re.compile(r"[A-Za-z0-9_-]+")
+GITLEAKS_ARGS = (
+    "--redact=100", "--exit-code", "23", "--no-banner", "--no-color",
+    "--log-level", "error", "--ignore-gitleaks-allow",
+    "--report-format", "json", "--report-path", "-",
 )
 
 
@@ -616,11 +656,128 @@ def check_markers(doc: RoleFile, text: str, today: date) -> list[Finding]:
     return findings
 
 
+def has_email(line: str) -> bool:
+    return any(
+        local.lower() not in ROLE_ADDRESSES and not SAFE_DOMAIN.fullmatch(domain)
+        for local, domain in EMAIL.findall(line)
+    )
+
+
+def has_home_path(line: str) -> bool:
+    for match in HOME_PATH.finditer(line):
+        name = match[2].rstrip(".").lower()
+        # /Users/Shared is a folder of macOS, not a person.
+        shared = name == "shared" and match[1]
+        if name not in PLACEHOLDERS and not shared:
+            return True
+    return False
+
+
+def has_phone(line: str) -> bool:
+    if LOCAL_PHONE.search(line):
+        return True
+    for match in PLUS_PHONE.finditer(line):
+        count = 0
+        # An international number has 8 to 15 digits. Later groups that
+        # would pass 15 belong to the text after it.
+        for group in re.findall(r"\d+", re.split(DATE, match[0])[0]):
+            if count + len(group) > 15:
+                break
+            count += len(group)
+        if count >= 8:
+            return True
+    return False
+
+
+PRIVACY_RULES = (
+    ("EMAIL", has_email, "an email address"),
+    ("HOME_PATH", has_home_path, "a home folder path"),
+    ("PHONE", has_phone, "a phone number"),
+)
+
+
+def check_privacy(doc: RoleFile, text: str) -> list[Finding]:
+    """Look at every line, code blocks included."""
+    level = "error" if doc.role == "Assets" else "warning"
+    return [
+        finding(doc, number, level, code, f"looks like {what}")
+        for number, line in enumerate(text.splitlines(), 1)
+        for code, found, what in PRIVACY_RULES
+        if found(line)
+    ]
+
+
+def gitleaks_report(gitleaks: str, text: str) -> list[dict] | None:
+    """Return the results for the text, or None if the scan did not work."""
+    env = {
+        key: value
+        for key, value in os.environ.items()
+        if not key.upper().startswith("GITLEAKS_")
+    }
+    try:
+        # The text goes in on stdin and the folder is empty, so no file of
+        # the repository can change or hide what is found.
+        with tempfile.TemporaryDirectory() as settings:
+            with tempfile.TemporaryDirectory() as empty:
+                config = Path(settings) / "c.toml"
+                config.write_text("[extend]\nuseDefault = true\n", "utf-8")
+                done = subprocess.run(
+                    [
+                        os.path.abspath(gitleaks),
+                        "stdin",
+                        "--config",
+                        str(config),
+                        *GITLEAKS_ARGS,
+                    ],
+                    input=text.encode("utf-8"),
+                    capture_output=True,
+                    cwd=empty,
+                    env=env,
+                    timeout=60,
+                )
+        report = json.loads(done.stdout)
+    except (OSError, subprocess.SubprocessError, ValueError, RecursionError):
+        return None
+    if done.returncode == 0:
+        return [] if report is None or report == [] else None
+    if done.returncode != 23 or not isinstance(report, list) or not report:
+        return None
+    for item in report:
+        if not (
+            isinstance(item, dict)
+            and isinstance(item.get("RuleID"), str)
+            and isinstance(item.get("StartLine"), int)
+        ):
+            return None
+    return report
+
+
+def scan_secrets(
+    doc: RoleFile, text: str, gitleaks: str | None
+) -> list[Finding]:
+    report = gitleaks_report(gitleaks, text) if gitleaks else None
+    if report is None:
+        problem = "did not finish a scan" if gitleaks else "was not found"
+        return [
+            finding(doc, 1, "error", "GITLEAKS_NOT_RUN", f"Gitleaks {problem}")
+        ]
+    found = {}
+    for item in report:
+        rule = item["RuleID"]
+        name = f" ({rule})" if RULE_ID.fullmatch(rule) else ""
+        found.setdefault(item["StartLine"], f"Gitleaks found a secret{name}")
+    return [
+        finding(doc, line, "error", "SECRET", message)
+        for line, message in found.items()
+    ]
+
+
 def check_documents(
     files: list[RoleFile],
     texts: dict[tuple[str, str], str],
     repos: dict[str, Repo],
     today: date,
+    gitleaks: str | None,
 ) -> list[Finding]:
     """Run each check once per file, whatever number of roles it has."""
     documents: dict[tuple[str, str], list[RoleFile]] = {}
@@ -641,6 +798,9 @@ def check_documents(
         if assets:
             findings += check_ledger(assets, text, repos, today)
         findings += check_markers(max(docs, key=rank), text, today)
+        findings += check_privacy(assets or docs[0], text)
+        if gitleaks:
+            findings += scan_secrets(assets or docs[0], text, gitleaks)
     return findings
 
 
@@ -690,11 +850,21 @@ def main(argv: list[str] | None = None) -> int:
         # The App docs table already reports its own broken links.
         table_lines = {f.line for f in findings if f.code.startswith("DOC_")}
         readme = home_readme(home)
+        gitleaks = shutil.which("gitleaks")
+        checked = check_documents(
+            files, texts, repos, args.today or date.today(), gitleaks
+        )
+        # One finding tells that Gitleaks did not run, not one per file.
+        failed = [f for f in checked if f.code == "GITLEAKS_NOT_RUN"]
+        if not gitleaks or failed:
+            checked = [f for f in checked if f.code != "GITLEAKS_NOT_RUN"]
+            doc = RoleFile("README", home, readme, True)
+            checked += scan_secrets(doc, "", None) if not gitleaks else [
+                finding(doc, 1, "error", failed[0].code, failed[0].message)
+            ]
         findings += [
             f
-            for f in check_documents(
-                files, texts, repos, args.today or date.today()
-            )
+            for f in checked
             if not (
                 f.code.startswith("LINK_")
                 and (f.repo, f.path) == (home.root.name, readme)
