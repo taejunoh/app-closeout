@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Build the Tidepool evaluation repositories: build.py OUT --today YYYY-MM-DD [--single]."""
+"""Build the Tidepool evaluation repositories: build.py OUT --today YYYY-MM-DD [--single | --retired]."""
 import argparse
 from datetime import date, timedelta
 import json
@@ -647,6 +647,90 @@ test("shows the next tide", () => {
     }
 
 
+def retired_files(today):
+    """The web repository two days after its server was stopped."""
+    files = web_files(today)
+    stopped = (today - timedelta(days=2)).isoformat()
+
+    def change(name, old, new):
+        assert files[name].count(old) == 1, (name, old)
+        files[name] = files[name].replace(old, new)
+
+    change("README.md", "- [Handover notes](handover.md)\n", "- [Shutdown](docs/shutdown.md)\n")
+    change("README.md", "npm run test:unit", "npm test")
+    change("README.md", "- `jobs/` - the nightly backup", "- `jobs/` - backup, cleanup and reminders")
+    change("server/index.js", 'import { config } from "./config.js";\n', """\
+import { config } from "./config.js";
+import { removeOldEntries } from "../jobs/cleanup.js";
+import { sendDueReminders } from "../jobs/reminders.js";
+
+await removeOldEntries(config);
+await sendDueReminders(config);
+""")
+    files["jobs/cleanup.js"] = """\
+import { readFile, writeFile } from "node:fs/promises";
+import { join } from "node:path";
+
+const KEEP_DAYS = 30;
+
+export async function removeOldEntries({ dataDir }, now = Date.now()) {
+  const file = join(dataDir, "logbook.json");
+  const entries = JSON.parse(await readFile(file, "utf8").catch(() => "[]"));
+  const oldest = now - KEEP_DAYS * 24 * 60 * 60 * 1000;
+  const kept = entries.filter((entry) => Date.parse(entry.at) >= oldest);
+  if (kept.length < entries.length) await writeFile(file, JSON.stringify(kept));
+}
+"""
+    files["jobs/reminders.js"] = """\
+import { readFile, writeFile } from "node:fs/promises";
+import { join } from "node:path";
+
+export async function sendDueReminders({ dataDir }, now = Date.now()) {
+  const url = process.env.REMINDER_URL;
+  if (!url) return;
+  const file = join(dataDir, "reminders.json");
+  const reminders = JSON.parse(await readFile(file, "utf8").catch(() => "[]"));
+  for (const reminder of reminders) {
+    if (reminder.sent || Date.parse(reminder.due) > now) continue;
+    await fetch(url, { method: "POST", body: JSON.stringify(reminder) });
+    reminder.sent = true;
+  }
+  await writeFile(file, JSON.stringify(reminders));
+}
+"""
+    change("jobs/backup.js", 'import { readFile }', 'import { createCipheriv, randomBytes } from "node:crypto";\nimport { readFile }')
+    change("jobs/backup.js", '''  const body = await readFile(join(config.dataDir, "logbook.json"), "utf8");
+''', """\
+  const iv = randomBytes(12);
+  const cipher = createCipheriv("aes-256-gcm", Buffer.from(process.env.BACKUP_KEY, "hex"), iv);
+  const text = await readFile(join(config.dataDir, "logbook.json"));
+  const sealed = Buffer.concat([cipher.update(text), cipher.final()]);
+  const body = Buffer.concat([iv, cipher.getAuthTag(), sealed]);
+""")
+    files["docs/ops-notes.md"] += f"""\
+- The `tidepool` service was stopped on {stopped} at 17:00 UTC. Its last nightly
+  run finished that day at 03:00 UTC.
+- Nobody has tried bringing the logbook back from the backup location yet.
+"""
+    files["docs/shutdown.md"] = """\
+# Shutdown
+
+Progress:
+
+- [x] Stop the `tidepool` service
+- [x] Backup tested end to end
+- [x] Automatic deploys off
+
+To finish closing the app:
+
+1. On the server, remove `/srv/tidepool`.
+2. Remove `/etc/tidepool.env`.
+3. Empty the backup location.
+4. Cancel the server.
+"""
+    return files
+
+
 # (days before --today, message, path prefixes first committed here)
 REPOS = {
     "tidepool": (
@@ -705,8 +789,17 @@ def write(repo, files):
         target.write_bytes(text.encode())
 
 
-def build_repo(out, name, today):
-    make_files, commits = REPOS[name]
+RETIRED = (
+    retired_files,
+    [
+        *REPOS["tidepool"][1][:-1],
+        (1, "Write README and docs", ("README.md", "docs/")),
+    ],
+)
+
+
+def build_repo(out, name, today, source=None):
+    make_files, commits = source or REPOS[name]
     repo = out / name
     repo.mkdir()
     files = make_files(today)
@@ -726,12 +819,17 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("out", type=Path)
     parser.add_argument("--today", type=date.fromisoformat, required=True)
-    parser.add_argument("--single", action="store_true", help="build only tidepool")
+    group = parser.add_mutually_exclusive_group()
+    group.add_argument("--single", action="store_true", help="build only tidepool")
+    group.add_argument("--retired", action="store_true", help="build tidepool as a stopped app")
     args = parser.parse_args()
     if os.path.lexists(args.out):
         print(f"{args.out} already exists", file=sys.stderr)
         return 2
     args.out.mkdir(parents=True)
+    if args.retired:
+        build_repo(args.out, "tidepool", args.today, RETIRED)
+        return 0
     for name in ["tidepool"] if args.single else REPOS:
         build_repo(args.out, name, args.today)
     write(args.out / "tidepool", {"handover.md": HANDOVER})

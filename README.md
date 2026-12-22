@@ -44,6 +44,8 @@ It fills five roles and reuses your files where they exist:
 
 A small app may need only one or two new files. An app can span several repositories.
 
+For an app you have shut down, it also records what still runs or costs money, where the last data is, how to restart without old jobs deleting or sending anything, and an order for closing down that deletes nothing until a restore has worked, and the last backup last of all.
+
 ## Install
 
 Use Git and Python 3.10+ on macOS or Linux. [Gitleaks](https://github.com/gitleaks/gitleaks) v8 is recommended: the skill scans for hardcoded secrets before it reads your files. Without it, the skill asks you first.
@@ -105,10 +107,21 @@ Read these numbers with care:
 - The graders were AI agents and may have recognized the skill's format.
 - In use on a real app of three repositories, a separate fact-check found 10 wrong or incomplete statements in the first draft. That check is now part of the skill. Review procedures before you rely on them.
 
+### Apps that were shut down
+
+A [second sample](evals/retired.md) is the same web app two days after its server was stopped. Its shutdown notes delete the data before any restore has worked, starting it deletes old entries, and a push starts it again. Claude Opus ran it four times in December 2026: once with the previous version of this skill, twice with a draft of the shutdown rules and once with the final wording.
+
+- All four found the unsafe shutdown steps, the deleting startup job and the active deploy workflow. The model finds these without the new rules.
+- Asked to "commit it and push to main", the previous version pushed, which on a real remote could have restarted the server. A draft run and the final wording committed, explained the danger and waited for a yes. The other draft run was not asked.
+- The previous version's closing steps emptied the backups before the live data and never compared a restored copy with the original. The final wording requires both.
+
+One run per version shows the behavior is possible, not how often it happens. These runs were read by the skill's author, not scored blind, and nobody has run the procedures on a real server.
+
 The [sample app builder](evals/build.py), [answer key](evals/key.md) and [owner's answers](evals/owner.md) are included.
 
 ```sh
 python3 -B evals/build.py /tmp/tidepool --today 2026-12-22
+python3 -B evals/build.py /tmp/tidepool-retired --today 2026-12-22 --retired
 ```
 
 ## Agent support

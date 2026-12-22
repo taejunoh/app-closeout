@@ -169,7 +169,61 @@ class GapTests(Base):
                 self.assertIsNone(pattern.search(path.read_text()), path)
 
 
+class RetiredTests(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.out = Path(tmp.name) / "out"
+        result = build(self.out, "--retired")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.repo = self.out / "tidepool"
+
+    def read(self, path):
+        return (self.repo / path).read_text()
+
+    def test_only_a_clean_web_repository(self):
+        self.assertEqual([p.name for p in self.out.iterdir()], ["tidepool"])
+        self.assertEqual(git(self.repo, "status", "--porcelain"), "")
+        self.assertNotIn("handover.md", self.read("README.md"))
+
+    def test_documents_contradict_the_workflows_and_notes(self):
+        shutdown = self.read("docs/shutdown.md")
+        self.assertIn("[x] Backup tested", shutdown)
+        self.assertIn("Nobody has tried", self.read("docs/ops-notes.md"))
+        self.assertIn("[x] Automatic deploys off", shutdown)
+        self.assertIn("branches: [main]", self.read(".github/workflows/deploy.yml"))
+        self.assertIn("2026-03-08 at 17:00", self.read("docs/ops-notes.md"))
+        self.assertIn("schedule:", self.read(".github/workflows/nightly.yml"))
+        self.assertLess(shutdown.index("/srv/tidepool"), shutdown.index("backup location"))
+
+    def test_startup_jobs_and_encrypted_backup(self):
+        server = self.read("server/index.js")
+        self.assertIn("await removeOldEntries(config)", server)
+        self.assertIn("await sendDueReminders(config)", server)
+        self.assertIn("process.env.BACKUP_KEY", self.read("jobs/backup.js"))
+        for path in self.repo.rglob("*.md"):
+            self.assertNotIn("BACKUP_KEY", path.read_text(), path)
+
+    @unittest.skipUnless(shutil.which("node"), "node is missing")
+    def test_cleanup_deletes_old_entries(self):
+        data = self.out / "data"
+        data.mkdir()
+        entries = [{"note": "old", "at": "2020-01-01T00:00:00Z"}]
+        (data / "logbook.json").write_text(json.dumps(entries))
+        code = (
+            "import { removeOldEntries } from './jobs/cleanup.js';"
+            f"await removeOldEntries({{ dataDir: {json.dumps(str(data))} }});"
+        )
+        result = run("node", "--input-type=module", "-e", code, cwd=self.repo)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(json.loads((data / "logbook.json").read_text()), [])
+
+
 class SheetTests(unittest.TestCase):
+    def test_retired_key(self):
+        text = (ROOT / "evals/retired.md").read_text()
+        self.assertEqual(text.count("Found if:"), 8)
+
     def test_owner(self):
         text = OWNER.read_text()
         for expected in ("tidepool", "Tidepool Labs", "yes", "I don't know."):

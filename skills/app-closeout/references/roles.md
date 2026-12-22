@@ -25,6 +25,7 @@ An app needs five roles filled, not five particular files. Each role is a list o
 - What breaks when each outside service is down, and what should be done?
 - How is each secret rotated, what must be updated with it, and what must restart to load it?
 - When people pay: who the customers are and where that list lives, how they get what they bought, and how cancellations, refunds and failed payments are handled?
+- When the app is stopped: the questions in [retired.md](retired.md).
 
 **Release**, one per repository that ships to a store or registry, or has a manual release, default `docs/release.md`
 - How is the version raised?
@@ -81,7 +82,7 @@ Last run: never recorded
 ```
 
 - `Last checked` appears once near the top of each primary Architecture, Operations and Release file.
-- `Last run` appears under every deploy, rollback and restore procedure. Write `Last run: never recorded`, or a date with an optional note, such as `Last run: 2026-01-15, note`. Use a date only when a record of that run exists.
+- `Last run` appears under every deploy, rollback, restore, restart and closing procedure. Write `Last run: never recorded`, or a date with an optional note, such as `Last run: 2026-01-15, note`. Use a date only when a record of that run exists.
 - `**Unverified:** reason` marks an exception where it occurs, written exactly like that with the reason on the same line. Unmarked sentences claim to be checked. A checked absence, such as "no decision records exist in the repositories", is a fact and needs no marker.
 - `Last run: never recorded` already says there is no record. Add no second sentence for it.
 - When no procedure exists for a rollback, restore or bad release, draft one from the code instead of leaving the section empty.
