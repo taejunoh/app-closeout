@@ -24,6 +24,7 @@ An app needs five roles filled, not five particular files. Each role is a list o
 - Where do logs, health checks and alerts appear, and who receives alerts?
 - What breaks when each outside service is down, and what should be done?
 - How is each secret rotated, and what must be updated with it?
+- When people pay: who the customers are and where that list lives, how they get what they bought, and how cancellations, refunds and failed payments are handled?
 
 **Release**, one per repository that ships to a store or registry, or has a manual release, default `docs/release.md`
 - How is the version raised?

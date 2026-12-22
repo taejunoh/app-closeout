@@ -5,7 +5,7 @@ description: "Write and verify the operating documents for a finished mobile or 
 
 # App Closeout
 
-Leave the app so that a **stranger** holding only fresh clones can deploy it, fix it and roll it back. Work in the user's language. Write new documents in it too, and keep the existing language when adding to a file.
+Leave the app so that a **stranger** holding only fresh clones can deploy it, fix it and roll it back. Talk to the user in their language. Write documents in the language the app's existing documents use, or the user's when there are none, so one app's documents share one language.
 
 Every fact in the documents has **evidence**: a tracked file, a command you ran, or the owner's word. Anything else is written as `**Unverified:** reason`. An honest gap is a good result, and a confident guess is the worst one.
 
@@ -13,7 +13,7 @@ Deploys, rollbacks, restores, store submissions and secret changes are the owner
 
 ## 1. Scope
 
-Read [references/roles.md](references/roles.md). List every repository with its remote (strip any credentials from the URL), visibility and current commit. Look for siblings the code refers to, such as `file:../name` dependencies, and ask about any you were not given. Pick the home repository as roles.md defines it. If none or several fit, propose one.
+Read [references/roles.md](references/roles.md). List every repository with its remote (strip any credentials from the URL), visibility and current commit. Look for siblings the code refers to, such as `file:../name` dependencies, and ask about any you were not given. Look at remote branches as well: backups and live data sometimes sit outside the default branch. Pick the home repository as roles.md defines it. If none or several fit, propose one.
 
 Done when each repository has all three facts or "unknown", and the owner has confirmed the home repository or will in step 4.
 
@@ -25,14 +25,16 @@ Read [references/ledger.md](references/ledger.md). For each role question and le
 - **Documented commands:** compare each with the manifest that defines it.
 - **Links:** compare each target with `git ls-files`. A gitignored target is missing for a stranger.
 - **Dates:** note every renewal or expiry. One within 60 days is a to-do.
-- **Exposed data:** note personal or secret data in tracked files by path and kind. When Gitleaks is installed, scan the Git history too, with `--redact=100` and output kept out of the documents. A removed key still counts until someone confirms it was replaced.
+- **Exposed data:** note personal or secret data in tracked files by path and kind. When Gitleaks is installed, scan the Git history too, with `--redact=100` and output kept out of the documents. A removed key still counts until someone confirms it was replaced. Commit author emails and data on other branches become public with the repository, so note them once as a kind.
 - **Command flags:** check a flag against the tool's own `--help` when that needs no sign-in. Two documents that disagree are not evidence for either.
 
 Done when every question and row has evidence or sits on the ask list, and every variable name found is listed.
 
 ## 3. Map
 
-Show the owner one table: role, file, what will be added. Under it, list existing lines that are wrong, each with evidence and the proposed replacement.
+Show the owner one table: role, file, what will be added. Keep it proportionate: a small app may need one or two new files, and a short Architecture section fits in the README. Under it, list existing lines that are wrong, each with evidence and the proposed replacement.
+
+Above the table, put anything that could hurt users, money or data now, including risks in the code. Say whether you verified or inferred each. Fixing code is separate work: record the risk and leave the code alone.
 
 Done when every role has a file and every wrong line has evidence. Approval comes in step 4.
 
@@ -40,11 +42,11 @@ Done when every role has a file and every wrong line has evidence. Approval come
 
 In the same message, ask at most 10 questions, only those the repositories cannot answer. Rank by what would hurt most if the owner disappeared: who holds the signing keys, how a backup is restored, who else can open the password manager, who holds each account, what renews when. Always ask who else can open the password manager. Gaps beyond the ten become Unverified. Then stop and wait.
 
-Done when the owner has approved the map and line fixes, and answered. "I don't know" becomes Unverified. Write that the owner does not know only about what you asked. Otherwise write "not found in the repositories".
+Done when the owner has approved the map and line fixes, and answered. "I don't know" becomes Unverified. Write that the owner does not know only about what you asked. For a question left open write "asked DATE, no answer yet", and for the rest "not found in the repositories".
 
 ## 5. Write
 
-Fill the gaps in the mapped files, following the formats in both references. Add; change existing lines only where approved. Create the App docs table in the home README and the link home from every other repository. Record exposed data among the risks in Architecture, by path and kind. Leave all changes uncommitted.
+Fill the gaps in the mapped files, following the formats in both references. Add; change existing lines only where approved. Create the App docs table in the home README and the link home from every other repository. Record exposed data among the risks in Architecture, by path and kind. For every rollback, name the oldest version that is still safe: going back past a security fix, a paywall or a migration can undo it. Leave all changes uncommitted.
 
 Done when every role question and applicable ledger row is answered, linked or Unverified.
 
@@ -65,7 +67,7 @@ Report the highest level each repository reached:
 | L2 | Tests and build pass | That the app starts or reaches real services |
 | L3 | The app starts and its first screen or health check responds | That each feature works |
 
-Try L3 when starting was approved and needs no real secrets, then stop what you started. Otherwise give the owner the start command and what they should see. Native device builds stay with the owner unless they ask; without one, report "install, tests and type check" instead of L2.
+Try L3 when starting was approved and needs no real secrets, then stop what you started. Otherwise give the owner the start command and what they should see. Native device builds stay with the owner unless they ask; without one, report "install, tests and type check" instead of L2. An app without a build step reaches L2 on tests alone; say so. An empty or error state reached without real data is not L3: name what was on the screen.
 
 Then check the documents. `S` is the folder this SKILL.md is in. Add one `--repo` for each repository other than the home one.
 
