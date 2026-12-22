@@ -15,7 +15,7 @@ The ledger lists what keeps the app alive outside its code. It records where con
 
 Korean headers: `항목 | 값 | 소유·보관 | 갱신일 | 출처 | 확인일`.
 
-- **Renews:** a date, `-` when it never renews, or `unknown` (`모름` in Korean).
+- **Renews:** only a date, `-` when it never renews, or `unknown` (`모름` in Korean). Doubts about auto-renewal go under Held by.
 - **Source:** one of the four below, or `-` in an Unverified row.
 - **Checked:** the date someone last confirmed it, or `-` in an Unverified row.
 
@@ -26,7 +26,7 @@ Korean headers: `항목 | 값 | 소유·보관 | 갱신일 | 출처 | 확인일`
 | ``repo: `path` `` | A tracked file states it | Re-read every run |
 | ``ran: `command` (exit 0, 1a2b3c4)`` | This command ran at this commit | 90 days, or when the lockfile or README commands change |
 | `owner` | The owner said so | 180 days |
-| `console: name` | Someone read it in that console | 180 days |
+| `console: name` | Someone read it in that console or public record, such as a domain's RDAP entry | 180 days |
 
 For a file in another repository, write `repo: [path](blob/HEAD URL)`.
 

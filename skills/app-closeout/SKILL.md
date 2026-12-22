@@ -25,7 +25,8 @@ Read [references/ledger.md](references/ledger.md). For each role question and le
 - **Documented commands:** compare each with the manifest that defines it.
 - **Links:** compare each target with `git ls-files`. A gitignored target is missing for a stranger.
 - **Dates:** note every renewal or expiry. One within 60 days is a to-do.
-- **Exposed data:** note personal or secret data in tracked files by path and kind.
+- **Exposed data:** note personal or secret data in tracked files by path and kind. When Gitleaks is installed, scan the Git history too, with `--redact=100` and output kept out of the documents. A removed key still counts until someone confirms it was replaced.
+- **Command flags:** check a flag against the tool's own `--help` when that needs no sign-in. Two documents that disagree are not evidence for either.
 
 Done when every question and row has evidence or sits on the ask list, and every variable name found is listed.
 
@@ -53,7 +54,7 @@ Test the README as a stranger, only in repositories the owner trusts. Ask for tw
 
 1. For each repository, make a separate temporary parent folder and clone the local repository into it at the commit from step 1, keeping the original folder name so `file:../name` paths work. Add a sibling to that parent only when the README says to.
 2. Copy the new and changed documents into the clones.
-3. Run only what the README says, with a temporary `HOME` and a minimal environment.
+3. Run only what the README says, including commands you added in step 5, with a temporary `HOME` and a minimal environment. Keep proxy variables and `PATH`. When the sandbox or network blocks a check, report it as blocked, not failed, and give the owner the command.
 4. If a README command is wrong, show the owner the correction and the new command. After a yes, fix it and restart from a new clone. If the code itself fails, leave it, record the failure and report the level reached.
 
 Report the highest level each repository reached:
@@ -64,7 +65,7 @@ Report the highest level each repository reached:
 | L2 | Tests and build pass | That the app starts or reaches real services |
 | L3 | The app starts and its first screen or health check responds | That each feature works |
 
-Try L3 when starting was approved and needs no real secrets, then stop what you started. Otherwise give the owner the start command and what they should see. Native device builds stay with the owner unless they ask.
+Try L3 when starting was approved and needs no real secrets, then stop what you started. Otherwise give the owner the start command and what they should see. Native device builds stay with the owner unless they ask; without one, report "install, tests and type check" instead of L2.
 
 Then check the documents. `S` is the folder this SKILL.md is in. Add one `--repo` for each repository other than the home one.
 
@@ -74,9 +75,11 @@ python3 -B "$S/scripts/docs_check.py" --home HOME_REPO --repo OTHER_REPO
 
 It needs Python 3.10+ and Git, and uses Gitleaks when installed. Exit 0 means no errors, 1 means errors, 2 means it could not run. Repositories passed with `--repo` need a GitHub origin. If one has none, or the run exits 2, fix the cause or leave that repository out, and report what went unchecked. The checker prints a code, file and line, never the value. Fix each error with the truth: find the evidence, or mark the row or line Unverified. A source, date or `Last run` is written only when it happened. Existing lines still need approval. Report what stays, including `GITLEAKS_NOT_RUN`, and mention warnings.
 
+Then **fact-check** every procedure, command, date and cause-and-effect sentence you wrote or changed against the code and scripts, as if someone else had written it. Use a fresh agent when one is available. Rank by the harm of following a wrong line, and look for steps that run in the wrong order, undo a later fix, or hard-code the production project.
+
 Finally, reread every changed document once for what the script cannot see: plain passwords, and statements without evidence.
 
-Done when each repository has a level or a reason it has none, and the checker exits 0 or every remaining error is in the report with its reason.
+Done when each repository has a level or a reason it has none, the checker exits 0 or every remaining error is in the report with its reason, and every fact-check finding is fixed or reported.
 
 ## 7. Report
 

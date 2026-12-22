@@ -653,6 +653,8 @@ def check_markers(doc: RoleFile, text: str, today: date) -> list[Finding]:
             headings.append((number, len(heading[1]), heading[2] or ""))
         for part in cells(line) if number in in_table else [line]:
             reasons = mask_code(part).split(UNVERIFIED)[1:]
+            if re.search(r"\bunverified\s*:", mask_code(part).replace(UNVERIFIED, ""), re.I):
+                add(number, "MARKER_FORMAT", "Unverified: the marker has the wrong form")
             if not all(re.search(r"\w", reason) for reason in reasons):
                 add(number, "MARKER_FORMAT", "Unverified: a reason is required")
         stripped = line.strip()

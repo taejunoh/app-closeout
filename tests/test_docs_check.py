@@ -705,6 +705,7 @@ class MarkerTests(CheckBase):
             "**Unverified:** `x`",
             "| **Unverified:** why | b |",
             "Write `**Unverified:**` after it.",
+            "This number is unverified, so check it: now.",
         ):
             self.assertEqual(
                 self.codes_of(CHECKED + line + "\n"), [], line
@@ -718,6 +719,8 @@ class MarkerTests(CheckBase):
             "Last run: yesterday",
             f"Last run: {day(0)} by hand",
             "Last run:",
+            "**Backups. Unverified:** why",
+            "Unverified: why",
             "**Unverified:**",
             "**Unverified:** -",
         ):
