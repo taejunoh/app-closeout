@@ -134,7 +134,7 @@ python3 -B evals/build.py /tmp/tidepool --today 2026-12-22
 python3 -B -m unittest discover -s tests
 ```
 
-The suite covers the checker, installer and sample app, in about 30 seconds. Tests that need npm or Gitleaks are skipped when those are missing. Agent behavior is not covered by the suite.
+The suite covers the checker, installer and sample app, in about 30 seconds. Tests that need npm or Gitleaks are skipped when those cannot run. Agent behavior is not covered by the suite.
 
 ## License
 

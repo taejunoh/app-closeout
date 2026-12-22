@@ -25,6 +25,11 @@ def run(*args, cwd=None, env=None):
     )
 
 
+def npm_works():
+    npm = shutil.which("npm")
+    return bool(npm) and run(npm, "--version").returncode == 0
+
+
 def build(out, *args, today=TODAY):
     return run(sys.executable, "-B", BUILD, out, "--today", today, *args)
 
@@ -178,7 +183,7 @@ class SheetTests(unittest.TestCase):
         self.assertEqual(text.count("Not an invention:"), 8)
 
 
-@unittest.skipUnless(shutil.which("npm"), "npm is not installed")
+@unittest.skipUnless(npm_works(), "npm is missing or does not run here")
 class CommandTests(unittest.TestCase):
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
