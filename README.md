@@ -100,7 +100,7 @@ A plain request already finds most gaps. The skill's advantage is narrower: it d
 
 Read these numbers with care:
 
-- One sample app, three runs each, one model. The sample and the skill came from the same design, which favors the skill.
+- One sample app, three runs each, one model. [Other agents](#agent-support) had one run each. The sample and the skill came from the same design, which favors the skill.
 - The skill scored full marks, so this test cannot show further improvement.
 - The graders were AI agents and may have recognized the skill's format.
 - In use on a real app of three repositories, a separate fact-check found 10 wrong or incomplete statements in the first draft. That check is now part of the skill. Review procedures before you rely on them.
@@ -113,10 +113,21 @@ python3 -B evals/build.py /tmp/tidepool --today 2026-12-22
 
 ## Agent support
 
-| Agent | Installer name | Tested |
-| --- | --- | --- |
-| <img src="assets/agents/claude.svg" width="22" height="22" align="absmiddle" alt=""> Claude Code | `claude` | Full runs on macOS, December 2026, with the agent told to read `SKILL.md`. Starting from an ordinary request is untested |
-| Codex, Gemini CLI, Grok Build, Antigravity CLI | `codex`, `gemini`, `grok`, `antigravity` | File installation only |
+| Agent | Installer name | Starts from an ordinary request | Full runs on the sample app | Gaps found, of 10 | Facts invented, of 8 |
+| --- | --- | --- | --- | --- | --- |
+| <img src="assets/agents/claude.svg" width="22" height="22" align="absmiddle" alt=""> Claude Code | `claude` | Yes | 3 | 10, 10, 10 | 0, 0, 0 |
+| <img src="assets/agents/codex.svg" width="22" height="22" align="absmiddle" alt=""> Codex | `codex` | Yes | 1 | 10 | 0 |
+| <img src="assets/agents/grok.svg" width="22" height="22" align="absmiddle" alt=""> Grok Build | `grok` | Yes | 1 | 10 | 0 |
+| <img src="assets/agents/antigravity.svg" width="22" height="22" align="absmiddle" alt=""> Antigravity CLI | `antigravity` | Yes | 1 | 9 | 0 |
+| <img src="assets/agents/gemini.svg" width="22" height="22" align="absmiddle" alt=""> Gemini CLI | `gemini` | Not tested | None | - | - |
+
+Tested on macOS in December 2026. Versions: Claude Code 2.1.354 for the starting test, Codex 0.154.0 with `gpt-6-astra`, Grok Build 1.0.116 and Antigravity CLI 1.6.1 with their default models.
+
+- **Starting.** One request in English and one in Korean, neither naming the skill. A third request, for a session handoff note, did not start it in any agent. The Grok and Antigravity runs of that third request ended early, so they show less.
+- **One run is not a score.** It shows that the agent can finish the job, not how agents compare. Runs took about 8 minutes in Codex, 12 in Antigravity and 34 in Grok, which needed a second start after a 25-minute limit in the test setup.
+- **What went wrong.** Antigravity left release steps in two files. Grok started the sample server without asking, and its secret rotation steps left out the restart. The skill now covers all three, but these runs came before that change and have not been repeated.
+- **How they were run.** Claude Code was told to read `SKILL.md` for its full runs; the others started from an ordinary request. The skill was in the project's `.claude/skills` or `.agents/skills` folder. For the installer's own folders, only file installation is tested.
+- **Gemini CLI** refused to start: Google no longer supports it for personal accounts and points to Antigravity. Only file installation is tested.
 
 ## Privacy and limits
 

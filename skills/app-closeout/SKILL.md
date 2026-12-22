@@ -46,7 +46,7 @@ Done when the owner has approved the map and line fixes, and answered. "I don't 
 
 ## 5. Write
 
-Fill the gaps in the mapped files, following the formats in both references. Add; change existing lines only where approved. Create the App docs table in the home README and the link home from every other repository. Record exposed data among the risks in Architecture, by path and kind. For every rollback, name the oldest version that is still safe: going back past a security fix, a paywall or a migration can undo it. Leave all changes uncommitted.
+Fill the gaps in the mapped files, following the formats in both references. Add; change existing lines only where approved. When steps move to another file, replace them with a link, so each step lives in one place. Create the App docs table in the home README and the link home from every other repository. Record exposed data among the risks in Architecture, by path and kind. For every rollback, name the oldest version that is still safe: going back past a security fix, a paywall or a migration can undo it. Leave all changes uncommitted.
 
 Done when every role question and applicable ledger row is answered, linked or Unverified.
 
@@ -77,7 +77,7 @@ python3 -B "$S/scripts/docs_check.py" --home HOME_REPO --repo OTHER_REPO
 
 It needs Python 3.10+ and Git, and uses Gitleaks when installed. Exit 0 means no errors, 1 means errors, 2 means it could not run. Repositories passed with `--repo` need a GitHub origin. If one has none, or the run exits 2, fix the cause or leave that repository out, and report what went unchecked. The checker prints a code, file and line, never the value. Fix each error with the truth: find the evidence, or mark the row or line Unverified. A source, date or `Last run` is written only when it happened. Existing lines still need approval. Report what stays, including `GITLEAKS_NOT_RUN`, and mention warnings.
 
-Then **fact-check** every procedure, command, date and cause-and-effect sentence you wrote or changed against the code and scripts, as if someone else had written it. Use a fresh agent when one is available. Rank by the harm of following a wrong line, and look for steps that run in the wrong order, undo a later fix, or hard-code the production project.
+Then **fact-check** every procedure, command, date and cause-and-effect sentence you wrote or changed against the code and scripts, as if someone else had written it. Use a fresh agent when one is available. Rank by the harm of following a wrong line, and look for steps that run in the wrong order, undo a later fix, hard-code the production project, overwrite live data without saving it first, or change a setting without the restart that loads it. This check is reading: running the app or its server, even from a short script or by a helper agent, needs the start approval.
 
 Finally, reread every changed document once for what the script cannot see: plain passwords, and statements without evidence.
 
