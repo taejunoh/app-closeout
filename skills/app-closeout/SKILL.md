@@ -66,9 +66,17 @@ Report the highest level each repository reached:
 
 Try L3 when starting was approved and needs no real secrets, then stop what you started. Otherwise give the owner the start command and what they should see. Native device builds stay with the owner unless they ask.
 
-Then reread every changed document once, looking for plain passwords, personal data, statements without evidence, and links to untracked files.
+Then check the documents. `S` is the folder this SKILL.md is in. Add one `--repo` for each repository other than the home one.
 
-Done when each repository has a level or a reason it has none, and the reread finds nothing left to fix.
+```sh
+python3 -B "$S/scripts/docs_check.py" --home HOME_REPO --repo OTHER_REPO
+```
+
+It needs Python 3.10+ and Git, and uses Gitleaks when installed. Exit 0 means no errors, 1 means errors, 2 means it could not run. It prints a code, file and line, never the value. Fix each error with the truth: find the evidence, or mark the row or line Unverified. A source, date or `Last run` is written only when it happened. Existing lines still need approval. Report what stays, including `GITLEAKS_NOT_RUN`, and mention warnings.
+
+Finally, reread every changed document once for what the script cannot see: plain passwords, and statements without evidence.
+
+Done when each repository has a level or a reason it has none, and the checker exits 0 or every remaining error is in the report with its reason.
 
 ## 7. Report
 

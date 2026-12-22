@@ -44,6 +44,11 @@ class InstallerTests(unittest.TestCase):
                 (ROOT / "skills/app-closeout/SKILL.md").read_bytes(),
             )
             self.assertTrue((target / "agents/openai.yaml").is_file())
+            checker = subprocess.run(
+                [sys.executable, "-B", target / "scripts/docs_check.py", "--help"],
+                capture_output=True,
+            )
+            self.assertEqual(checker.returncode, 0)
             self.assertFalse(list(target.rglob("__pycache__")))
         self.install("all", "--check")
         self.install("all")
