@@ -81,5 +81,7 @@ Last run: never recorded
 
 - `Last checked` appears once near the top of each primary Architecture, Operations and Release file.
 - `Last run` appears under every deploy, rollback and restore procedure. Write `Last run: never recorded`, or a date with an optional note, such as `Last run: 2026-01-15, note`. Use a date only when a record of that run exists.
-- `**Unverified:** reason` marks an exception where it occurs. Unmarked sentences claim to be checked.
+- `**Unverified:** reason` marks an exception where it occurs. Unmarked sentences claim to be checked. A checked absence, such as "no decision records exist in the repositories", is a fact and needs no marker.
+- `Last run: never recorded` already says there is no record. Add no second sentence for it.
+- When no procedure exists for a rollback, restore or bad release, draft one from the code instead of leaving the section empty.
 - A procedure pieced together from code that nobody has run is `**Unverified:** written from code, never run`.

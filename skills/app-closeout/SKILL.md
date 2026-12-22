@@ -9,7 +9,7 @@ Leave the app so that a **stranger** holding only fresh clones can deploy it, fi
 
 Every fact in the documents has **evidence**: a tracked file, a command you ran, or the owner's word. Anything else is written as `**Unverified:** reason`. An honest gap is a good result, and a confident guess is the worst one.
 
-Deploys, rollbacks, restores, store submissions and secret changes are the owner's to run. Record their steps. Stay inside the repositories given, read tracked files only, and leave key files and real `.env` files unopened. Tracked templates such as `.env.example` are fine.
+Deploys, rollbacks, restores, store submissions and secret changes are the owner's to run. Record their steps. Stay inside the repositories given, list files with `git ls-files` and open only those, and leave key files and real `.env` files unopened. Tracked templates such as `.env.example` are fine.
 
 ## 1. Scope
 
@@ -39,11 +39,11 @@ Done when every role has a file and every wrong line has evidence. Approval come
 
 In the same message, ask at most 10 questions, only those the repositories cannot answer. Rank by what would hurt most if the owner disappeared: who holds the signing keys, how a backup is restored, who else can open the password manager, who holds each account, what renews when. Always ask who else can open the password manager. Gaps beyond the ten become Unverified. Then stop and wait.
 
-Done when the owner has approved the map and line fixes, and answered. "I don't know" becomes Unverified.
+Done when the owner has approved the map and line fixes, and answered. "I don't know" becomes Unverified. Write that the owner does not know only about what you asked. Otherwise write "not found in the repositories".
 
 ## 5. Write
 
-Fill the gaps in the mapped files, following the formats in both references. Add; change existing lines only where approved. Create the App docs table in the home README and the link home from every other repository. Leave all changes uncommitted.
+Fill the gaps in the mapped files, following the formats in both references. Add; change existing lines only where approved. Create the App docs table in the home README and the link home from every other repository. Record exposed data among the risks in Architecture, by path and kind. Leave all changes uncommitted.
 
 Done when every role question and applicable ledger row is answered, linked or Unverified.
 

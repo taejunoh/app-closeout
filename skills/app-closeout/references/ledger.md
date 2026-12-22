@@ -36,7 +36,7 @@ An expired fact keeps its old value and date and gains `**Unverified:**` with th
 
 ## Rows to cover
 
-Include every row that applies, and mark what nobody knows.
+Include every row that applies, and mark what nobody knows. With more than about ten rows, use one table per area, each with the full header, and put known rows before unknown ones. A secret whose name appears in a workflow or in code has that file as its Source, even when its keeper is Unverified.
 
 | Area | Items |
 |---|---|
