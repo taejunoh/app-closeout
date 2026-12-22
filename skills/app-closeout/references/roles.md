@@ -65,6 +65,7 @@ Put this in the home README. The heading contains `App docs` and the table comes
 ```
 
 - One row per role. In Korean documents use README, 구조, 운영, 출시, 자산.
+- Every role needs a file, except Release when no repository has anything to release. Its row then says `Not needed: reason` (`필요 없음: 이유`) and has no link, for example "Not needed: deploys on push, no store or registry".
 - Relative links point into the home repository. Other repositories use `blob/HEAD/` URLs.
 - The first link per repository in a row is its primary file for that role.
 
@@ -79,6 +80,6 @@ Last run: never recorded
 ```
 
 - `Last checked` appears once near the top of each primary Architecture, Operations and Release file.
-- `Last run` appears under every deploy, rollback and restore procedure. Use a date only when a record of that run exists.
+- `Last run` appears under every deploy, rollback and restore procedure. Write `Last run: never recorded`, or a date with an optional note, such as `Last run: 2026-01-15, note`. Use a date only when a record of that run exists.
 - `**Unverified:** reason` marks an exception where it occurs. Unmarked sentences claim to be checked.
 - A procedure pieced together from code that nobody has run is `**Unverified:** written from code, never run`.

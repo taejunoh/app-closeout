@@ -1,4 +1,6 @@
+from contextlib import redirect_stderr, redirect_stdout
 from datetime import date, timedelta
+import io
 import json
 import os
 from pathlib import Path
@@ -19,6 +21,8 @@ SCRIPTS = ROOT / "skills/app-closeout/scripts"
 SCRIPT = SCRIPTS / "docs_check.py"
 sys.dont_write_bytecode = True
 sys.path.insert(0, str(SCRIPTS))
+import docs_check  # noqa: E402
+
 MOBILE = "https://github.com/acme/tidepool-mobile"
 ENV = dict(os.environ, GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_NOSYSTEM="1")
 ROLES = {
@@ -46,6 +50,10 @@ def row(renews="-", source="owner", checked=day(0), value="v"):
     return f"| i | {value} | h | {renews} | {source} | {checked} |\n"
 
 
+# A valid ledger that never goes stale, whatever the real date is.
+ASSETS = HEADER + row(source="repo: `README.md`", checked="2000-01-01")
+
+
 def fake_token():
     letters = string.ascii_letters + string.digits
     return "gh" + "p_" + "".join(secrets.choice(letters) for _ in range(36))
@@ -57,30 +65,72 @@ def readme(**changes):
     return f"# Tidepool\n\n## App docs\n\n| Role | Files |\n|---|---|\n{body}"
 
 
+LOAD_REPO = docs_check.load_repo
+FIXTURES = None
+
+
+def git(repo, *args):
+    subprocess.run(
+        ["git", "-C", repo, *args], env=ENV, check=True, capture_output=True
+    )
+
+
+def make_repo(root, origin, files):
+    root.mkdir()
+    git(root, "init", "-q", "--template=")  # no sample hooks to copy
+    if origin:
+        git(root, "remote", "add", "origin", origin)
+    for path, text in files.items():
+        (root / path).parent.mkdir(parents=True, exist_ok=True)
+        (root / path).write_text(text, encoding="utf-8")
+    git(root, "add", "-A")
+    return root
+
+
+def fixtures():
+    """Build the two repositories once; each test works on its own copy."""
+    global FIXTURES
+    if FIXTURES is None:
+        tmp = tempfile.TemporaryDirectory()
+        unittest.addModuleCleanup(tmp.cleanup)
+        FIXTURES = Path(tmp.name)
+        docs = ("architecture", "runbook", "release")
+        make_repo(
+            FIXTURES / "web",
+            "git@github.com:acme/tidepool.git",
+            {
+                "README.md": readme(),
+                **{f"docs/{d}.md": CHECKED for d in docs},
+                "docs/assets.md": ASSETS,
+            },
+        )
+        make_repo(
+            FIXTURES / "mobile",
+            MOBILE + ".git",
+            {"README.md": "# Mobile\n", "docs/shipping.md": CHECKED},
+        )
+    return FIXTURES
+
+
+def tearDownModule():
+    global FIXTURES
+    FIXTURES = None  # the module cleanup removes the folder
+
+
 class Base(unittest.TestCase):
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         self.tmp = Path(tmp.name).resolve()
+        self.loaded = None  # repositories by slug, for CheckBase.repos
+        self.cache = {}  # repositories by (path, home), for run_cli
         # A clean stand-in, so results do not depend on an installed Gitleaks.
         self.bin = self.tmp / "bin"
-        self.program(self.bin / "gitleaks", "/bin/cat >/dev/null\necho '[]'\n")
+        self.program(self.bin / "gitleaks", "echo '[]'\n")
         self.path = f"{self.bin}{os.pathsep}{os.environ['PATH']}"
-        docs = ("architecture", "runbook", "release")
-        self.web = self.repo(
-            "web",
-            "git@github.com:acme/tidepool.git",
-            {
-                "README.md": readme(),
-                **{f"docs/{d}.md": CHECKED for d in docs},
-                "docs/assets.md": HEADER,
-            },
-        )
-        self.mobile = self.repo(
-            "mobile",
-            MOBILE + ".git",
-            {"README.md": "# Mobile\n", "docs/shipping.md": CHECKED},
-        )
+        for name in ("web", "mobile"):
+            shutil.copytree(fixtures() / name, self.tmp / name)
+        self.web, self.mobile = self.tmp / "web", self.tmp / "mobile"
 
     def program(self, path, body, shell="/bin/sh"):
         self.write(path, f"#!{shell}\n{body}")
@@ -88,31 +138,34 @@ class Base(unittest.TestCase):
         return str(path)
 
     def git(self, repo, *args):
-        subprocess.run(
-            ["git", "-C", repo, *args], env=ENV, check=True, capture_output=True
-        )
+        # The tracked files or the origin may change.
+        self.loaded = None
+        self.cache.clear()
+        git(repo, *args)
 
     def write(self, path, text):
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(text, encoding="utf-8")
 
     def repo(self, name, origin, files):
-        root = self.tmp / name
-        root.mkdir()
-        self.git(root, "init", "-q")
-        if origin:
-            self.git(root, "remote", "add", "origin", origin)
-        for path, text in files.items():
-            self.write(root / path, text)
-        self.git(root, "add", "-A")
-        return root
+        return make_repo(self.tmp / name, origin, files)
+
+    def load(self, root, *, home=False):
+        key = (str(root), home)
+        if key not in self.cache:
+            self.cache[key] = LOAD_REPO(root, home=home)
+        return self.cache[key]
 
     def run_cli(self, *args):
-        return subprocess.run(
-            [sys.executable, "-B", SCRIPT, *map(str, args)],
-            env=dict(ENV, PATH=self.path),
-            capture_output=True,
-            text=True,
+        """Call main() here; SubprocessTests covers the script as a program."""
+        args = [str(a) for a in args]
+        out, err = io.StringIO(), io.StringIO()
+        with mock.patch.dict(os.environ, dict(ENV, PATH=self.path), clear=True):
+            with mock.patch.object(docs_check, "load_repo", self.load):
+                with redirect_stdout(out), redirect_stderr(err):
+                    status = docs_check.main(args)
+        return subprocess.CompletedProcess(
+            args, status, out.getvalue(), err.getvalue()
         )
 
     def check(self, *args, repos=None):
@@ -137,8 +190,6 @@ class Base(unittest.TestCase):
 
 class ParsingTests(unittest.TestCase):
     def setUp(self):
-        import docs_check
-
         self.d = docs_check
 
     def test_github_slug(self):
@@ -216,8 +267,7 @@ class RoleTests(Base):
         self.assertEqual(result.stdout, "0 errors, 0 warnings, 0 unverified\n")
 
     def test_role_files(self):
-        import docs_check as d
-
+        d = docs_check
         home = d.load_repo(self.web, home=True)
         mobile = d.load_repo(self.mobile)
         repos = {home.slug: home, mobile.slug: mobile}
@@ -307,7 +357,7 @@ class RoleTests(Base):
         self.assertEqual(self.codes(), [])
 
     def test_doc_ignored_and_untracked(self):
-        self.write(self.web / "docs/new.md", HEADER)
+        self.write(self.web / "docs/new.md", ASSETS)
         self.set_readme(Assets="[s](docs/new.md)")
         self.assertEqual(self.codes(), [])
         self.write(self.web / ".gitignore", "docs/new.md\ndocs/assets.md\n")
@@ -317,7 +367,7 @@ class RoleTests(Base):
 
     def test_unicode_names(self):
         name = "docs/자산.md"
-        self.write(self.web / unicodedata.normalize("NFD", name), HEADER)
+        self.write(self.web / unicodedata.normalize("NFD", name), ASSETS)
         self.git(self.web, "add", "-A")
         self.set_readme(Assets=f"[s]({unicodedata.normalize('NFC', name)})")
         self.assertEqual(self.codes(), [])
@@ -326,7 +376,7 @@ class RoleTests(Base):
         mark = "**Unverified:** why"
         self.write(
             self.web / "docs/assets.md",
-            f"{CHECKED}{mark} {mark}\n```\n{mark}\n```\n{HEADER}",
+            f"{CHECKED}{mark} {mark}\n```\n{mark}\n```\n{ASSETS}",
         )
         self.set_readme(Operations="[o](docs/assets.md)")
         report = self.check()
@@ -403,17 +453,17 @@ class CannotRunTests(Base):
 class CheckBase(Base):
     def setUp(self):
         super().setUp()
-        import docs_check
-
         self.d = docs_check
         for path in ("app.json", "src/lib/a.py"):
             self.write(self.web / path, "{}\n")
         self.git(self.web, "add", "-A")
 
     def repos(self):
-        home = self.d.load_repo(self.web, home=True)
-        mobile = self.d.load_repo(self.mobile)
-        return {home.slug: home, mobile.slug: mobile}
+        if self.loaded is None:
+            home = self.d.load_repo(self.web, home=True)
+            mobile = self.d.load_repo(self.mobile)
+            self.loaded = {home.slug: home, mobile.slug: mobile}
+        return self.loaded
 
     def doc(self, role="Assets", path="docs/assets.md", primary=True):
         return self.d.RoleFile(
@@ -744,7 +794,7 @@ class MarkerTests(CheckBase):
                 [],
                 title,
             )
-        for title in ("Deploys", "Redeploy", "Restored", "Logs"):
+        for title in ("Redeploy", "Restored", "Logs"):
             self.assertEqual(self.markers(f"{CHECKED}## {title}\n"), [], title)
         for kwargs in ({"role": "Architecture"}, {"primary": False}):
             self.assertEqual(self.codes_of(CHECKED + "## Deploy\n", **kwargs), [])
@@ -1112,7 +1162,7 @@ class MainScanTests(Base):
     def test_privacy_levels_and_shared_file(self):
         value = "jane" + "@" + "acme.co"
         self.write(self.web / "docs/architecture.md", f"{CHECKED}{value}\n")
-        self.write(self.web / "docs/assets.md", f"{CHECKED}{value}\n{HEADER}")
+        self.write(self.web / "docs/assets.md", f"{CHECKED}{value}\n{ASSETS}")
         self.write(
             self.web / "README.md", readme(Operations="[o](docs/assets.md)")
         )
@@ -1125,6 +1175,270 @@ class MainScanTests(Base):
             ],
         )
         self.assertNotIn(value, json.dumps(report))
+
+
+class ReviewFindingTests(CheckBase):
+    """One case that was wrong and one neighbour that stays clean, per item."""
+
+    def set_readme(self, **changes):
+        self.write(self.web / "README.md", readme(**changes))
+
+    def links(self, text):
+        found = self.d.check_links(self.doc(), text, self.repos(), set())
+        return self.brief(found)
+
+    def ledger(self, text):
+        found = self.d.check_ledger(self.doc(), text, self.repos(), TODAY)
+        return self.brief(found)
+
+    def markers(self, text):
+        doc = self.doc("Operations", "docs/runbook.md")
+        return self.brief(self.d.check_markers(doc, text, TODAY))
+
+    def privacy(self, value):
+        found = self.d.check_privacy(self.doc(), value)
+        return [f.code for f in found]
+
+    def test_fence_on_a_list_line(self):
+        for mark in ("- ", "1. ", "> ", "  * "):
+            text = f"{mark}```sh\n  x\n  ```\n[a](none.md)\n"
+            self.assertEqual(
+                self.links(text), [(4, "error", "LINK_UNTRACKED")], mark
+            )
+        self.assertEqual(self.links("- ```sh\n  [a](none.md)\n  ```\n"), [])
+
+    def test_ledger_headers(self):
+        text = HEADER + row() + "\n| Item | Value | Held by |\n|-|-|-|\n"
+        found = self.d.check_ledger(self.doc(), text, self.repos(), TODAY)
+        self.assertEqual(self.brief(found), [(5, "error", "LEDGER_HEADERS")])
+        self.assertIn("renews, source, checked", found[0].message)
+        korean = HEADER + row() + "\n| 항목 | 값 | 확인일 |\n|-|-|-|\n"
+        found = self.d.check_ledger(self.doc(), korean, self.repos(), TODAY)
+        self.assertIn("소유·보관, 갱신일, 출처", found[0].message)
+        other = HEADER + row() + "\n| Item | Value |\n|-|-|\n| a | b |\n"
+        self.assertEqual(self.ledger(other), [])
+
+    def test_stray_rows_and_empty_ledgers(self):
+        self.assertEqual(
+            self.ledger(HEADER + row() + "\n" + row()),
+            [(5, "error", "LEDGER_ROW")],
+        )
+        self.assertEqual(self.ledger(HEADER), [(1, "error", "LEDGER_MISSING")])
+        fenced = HEADER + row() + "\n```\n" + row() + "```\n"
+        self.assertEqual(self.ledger(fenced), [])
+        self.assertEqual(self.ledger(HEADER + "\n" + HEADER + row()), [])
+
+    def test_release_not_needed(self):
+        for cell in (
+            "Not needed: deploys on push, no store or registry",
+            "필요 없음: 푸시하면 배포",
+        ):
+            self.set_readme(Release=cell)
+            self.assertEqual(self.codes(), [], cell)
+        for changes in (
+            {"Release": "Not needed:"},
+            {"Release": "Not needed"},
+            {"Operations": "Not needed: nothing runs"},
+        ):
+            self.set_readme(**changes)
+            self.assertEqual(self.codes(), ["ROLE_MISSING"], changes)
+
+    def test_parentheses_and_titles(self):
+        self.write(self.web / "app/(tabs)/index.tsx", "x\n")
+        self.git(self.web, "add", "-A")
+        target = "../app/(tabs)/index.tsx"
+        self.assertEqual(self.links(f"[i]({target})\n"), [])
+        for source in (
+            f"repo: [i]({target})",
+            f'repo: [i]({target} "Tabs"), [a](../app.json "Config")',
+        ):
+            self.assertEqual(self.ledger(HEADER + row(source=source)), [], source)
+        missing = "repo: [i](../app/(none)/index.tsx)"
+        self.assertEqual(
+            self.ledger(HEADER + row(source=missing)),
+            [(3, "error", "SOURCE_UNTRACKED")],
+        )
+
+    def test_decorated_markers(self):
+        for line in (
+            "**Last run:** never recorded",
+            "**Last run**: never recorded",
+            "- Last run: never recorded",
+            "> Last run: never recorded",
+            "1. _Last run:_ never recorded",
+        ):
+            text = f"{CHECKED}## Deploy\n{line}\n"
+            self.assertEqual(
+                self.markers(text), [(3, "error", "MARKER_FORMAT")], line
+            )
+        self.assertEqual(
+            self.markers("- **Last checked:** today\n"),
+            [(1, "error", "MARKER_FORMAT")],
+        )
+        prose = "- `Last run` appears here.\n- The last run: none.\n"
+        self.assertEqual(self.markers(CHECKED + prose), [])
+
+    def test_last_run_note_is_documented(self):
+        text = (ROOT / "skills/app-closeout/references/roles.md").read_text(
+            "utf-8"
+        )
+        self.assertIn("`Last run: 2026-01-15, note`", text)
+        self.assertEqual(
+            self.markers(CHECKED + "Last run: 2026-01-15, note\n"), []
+        )
+
+    def test_ssh_aliases(self):
+        for url in (
+            "git@github.com-work:Acme/notes.git",
+            "ssh://git@ssh.github.com:443/acme/notes",
+        ):
+            self.assertEqual(self.d.github_slug(url), "acme/notes", url)
+        for url in (
+            "git@gitlab.com-work:acme/notes.git",
+            "git@github.com.evil.test:acme/notes",
+            "git@github.com-a.evil.test:acme/notes",
+            "ssh://git@ssh.github.com.evil.test/acme/notes",
+        ):
+            self.assertIsNone(self.d.github_slug(url), url)
+        skill = (ROOT / "skills/app-closeout/SKILL.md").read_text("utf-8")
+        self.assertIn("2 means it could not run.", skill)
+        self.assertIn("`--repo` need a GitHub origin.", skill)
+
+    def test_unseparated_mobile(self):
+        for value in ("010" + "12345678", "011" + "1234567"):
+            self.assertEqual(self.privacy(value), ["PHONE"], value)
+        for value in ("010" + "123456789012", "99" + "01012345678"):
+            self.assertEqual(self.privacy(value), [], value)
+
+    def test_reference_definitions(self):
+        for line in ("[y]: none.md", '[y]: <none.md> "Title"'):
+            self.assertEqual(
+                self.links(line + "\n"), [(1, "error", "LINK_UNTRACKED")], line
+            )
+        for line in (
+            "[y]: release.md",
+            "[y]: https://example.com/a",
+            "[^1]: note",
+            "[TODO]: fill this in",
+        ):
+            self.assertEqual(self.links(line + "\n"), [], line)
+
+    def test_decorated_role_labels(self):
+        text = readme()
+        for old, new in (
+            ("README", "[README](#readme)"),
+            ("Architecture", "Architecture (구조)"),
+            ("Operations", "1. Operations"),
+            ("Release", "**2. Release** (출시)"),
+        ):
+            text = text.replace(f"| {old} |", f"| {new} |")
+        self.write(self.web / "README.md", text)
+        self.assertEqual(self.codes(), [])
+        self.write(
+            self.web / "README.md",
+            readme().replace("| Operations |", "| Operations notes |"),
+        )
+        self.assertEqual(self.codes(), ["ROLE_MISSING"])
+
+    def test_more_placeholders(self):
+        at, users = "@", "/Us" + "ers/"
+        for value in (
+            "jane" + at + "yourdomain.com",
+            "jane" + at + "your-domain.com",
+            "jane" + at + "mail.domain.com",
+            *(users + name for name in ("settings", "node", "app", "about")),
+        ):
+            self.assertEqual(self.privacy(value), [], value)
+        self.assertEqual(self.privacy("jane" + at + "mydomain.com"), ["EMAIL"])
+        self.assertEqual(self.privacy(users + "appleby"), ["HOME_PATH"])
+
+    def test_more_procedure_words(self):
+        for title in (
+            "Deploying",
+            "Deployments",
+            "Deploys",
+            "Rollbacks",
+            "Rolling back",
+            "Restoring",
+            "Restores",
+        ):
+            self.assertEqual(
+                self.markers(f"{CHECKED}## {title}\n"),
+                [(2, "warning", "RUN_MISSING")],
+                title,
+            )
+        for title in ("Deployer", "Rolling", "Restorative"):
+            self.assertEqual(self.markers(f"{CHECKED}## {title}\n"), [], title)
+
+    def test_readme_row_needs_a_readme(self):
+        mobile = f"[Mobile]({MOBILE}/blob/HEAD/README.md)"
+        self.set_readme(README=f"[Web](docs/assets.md), {mobile}")
+        self.assertEqual(self.codes(), ["README_NOT_LISTED"])
+        self.write(self.web / "docs/Readme-web.md", "x\n")
+        self.git(self.web, "add", "-A")
+        self.set_readme(README=f"[Web](docs/Readme-web.md), {mobile}")
+        self.assertEqual(self.codes(), [])
+
+    def test_scanning_stops_after_a_failure(self):
+        log = self.tmp / "count"
+        self.program(
+            self.bin / "gitleaks",
+            f"/bin/cat >/dev/null\necho run >> '{log}'\nexit 1\n",
+        )
+        self.assertEqual(self.codes(), ["GITLEAKS_NOT_RUN"])
+        self.assertEqual(len(log.read_text().split()), 1)
+
+
+class SubprocessTests(Base):
+    """The script as a program: exit codes, streams, encoding, installed copy."""
+
+    def process(self, *args, script=SCRIPT, **env):
+        return subprocess.run(
+            [sys.executable, "-B", script, *map(str, args)],
+            env=dict(ENV, PATH=self.path, **env),
+            capture_output=True,
+        )
+
+    def test_exit_codes_and_streams(self):
+        args = ("--home", self.web, "--repo", self.mobile)
+        clean = self.process(*args)
+        self.assertEqual(
+            (clean.returncode, clean.stdout, clean.stderr),
+            (0, b"0 errors, 0 warnings, 0 unverified\n", b""),
+        )
+        broken = self.process("--home", self.web)
+        self.assertEqual((broken.returncode, broken.stderr), (1, b""))
+        self.assertIn(b"error REPO_NOT_GIVEN web:README.md:", broken.stdout)
+        for bad in (("--home", self.tmp), ()):
+            stopped = self.process(*bad)
+            self.assertEqual((stopped.returncode, stopped.stdout), (2, b""))
+            self.assertNotIn(b"Traceback", stopped.stderr)
+
+    def test_encoding(self):
+        self.write(self.web / "docs/자산.md", ASSETS + "[x](none.md)\n")
+        self.write(self.web / "README.md", readme(Assets="[s](docs/자산.md)"))
+        args = ("--home", self.web, "--repo", self.mobile)
+        for encoding, name in (("ascii", r"\uc790\uc0b0"), ("utf-8", "자산")):
+            done = self.process(*args, PYTHONIOENCODING=encoding)
+            self.assertEqual((done.returncode, done.stderr), (1, b""))
+            self.assertIn(f"web:docs/{name}.md:4 ".encode(), done.stdout)
+
+    def test_installed_copy(self):
+        home = self.tmp / "home"
+        home.mkdir()
+        env = dict(ENV, HOME=str(home))
+        env.pop("CLAUDE_CONFIG_DIR", None)
+        subprocess.run(
+            [sys.executable, "-B", ROOT / "install.py", "claude"],
+            env=env,
+            check=True,
+            capture_output=True,
+        )
+        script = home / ".claude/skills/app-closeout/scripts/docs_check.py"
+        done = self.process(
+            "--home", self.web, "--repo", self.mobile, script=script
+        )
+        self.assertEqual(done.returncode, 0, done.stderr)
 
 
 @unittest.skipUnless(shutil.which("gitleaks"), "gitleaks is not installed")

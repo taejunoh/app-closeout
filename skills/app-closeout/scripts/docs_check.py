@@ -2,7 +2,7 @@
 """Check the app documents listed in the home README's "App docs" table."""
 import argparse
 from collections.abc import Iterator
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, replace
 from datetime import date
 import json
 import os
@@ -24,15 +24,24 @@ ROLES = {
     "Release": ("release", "출시"),
     "Assets": ("assets", "자산"),
 }
-FENCE = re.compile(r" {0,3}(`{3,}|~{3,})(.*)")
+# A fence may open on a list or quote line.
+FENCE = re.compile(r"\s*(?:(?:[-*+]|\d+[.)]|>)\s+)*(`{3,}|~{3,})(.*)")
 CODE = re.compile(r"(?<!`)(`+)(?!`)(.+?)(?<!`)\1(?!`)")
-LINK = re.compile(r"\]\(\s*(?:<([^>]+)>|([^)\s]+))")
+# A link target without <>, with at most one level of parentheses inside.
+TARGET = r"(?:[^()\s]|\([^()\s]*\))+"
+LINK = re.compile(rf"\]\(\s*(?:<([^>]+)>|({TARGET}))")
+# A link reference definition: "[name]: target". "[^1]:" is a footnote.
+DEFINITION = re.compile(
+    r" {0,3}(?:>\s*)*\[(?!\^)[^\]]+\]:\s*(?:<([^>]+)>|(\S+))"
+    r"""(?:\s+(?:"[^"]*"|'[^']*'|\([^)]*\)))?\s*"""
+)
 HEADING = re.compile(r" {0,3}(#{1,6})(?:\s+(.*))?$")
 DELIMITER = re.compile(r":?-+:?")
 SCHEME = re.compile(r"[A-Za-z][A-Za-z0-9+.-]*:")
 REMOTE = re.compile(
     r"(?:(?:https?|ssh|git)://(?:[^/@]*@)?(?:www\.)?github\.com(?::\d+)?/"
-    r"|(?:[^/@:]+@)?github\.com:)"
+    r"|ssh://(?:[^/@]*@)?ssh\.github\.com(?::\d+)?/"
+    r"|(?:[^/@:]+@)?github\.com(?:-\w+(?:-\w+)*)?:)"  # or an SSH alias
     r"([\w.-]+)/([\w.-]+?)(?:\.git)?/?",
     re.IGNORECASE,
 )
@@ -46,9 +55,14 @@ LEDGER_HEADERS = (  # item, value, held by, renews, source, checked
     ("item", "value", "held by", "renews", "source", "checked"),
     ("항목", "값", "소유·보관", "갱신일", "출처", "확인일"),
 )
+# A Release row may say that no release file is needed, with the reason.
+NOT_NEEDED = re.compile(r"(?:not needed|필요 없음)\s*:.*\w.*", re.IGNORECASE)
 DATE = r"\d{4}-\d{2}-\d{2}"
 # One `path` or [text](link) after "repo:".
-SOURCE_ITEM = r"`[^`]+`|\[[^\]]*\]\(\s*(?:<[^>]+>|[^)\s]+)\s*\)"
+SOURCE_ITEM = (
+    r"`[^`]+`"
+    rf"""|\[[^\]]*\]\(\s*(?:<[^>]+>|{TARGET})(?:\s+"[^"]*")?\s*\)"""
+)
 REPO_SOURCE = re.compile(
     rf"repo:\s*((?:{SOURCE_ITEM})(?:\s*,\s*(?:{SOURCE_ITEM}))*)", re.IGNORECASE
 )
@@ -58,10 +72,13 @@ RAN_SOURCE = re.compile(
 )
 READ_SOURCE = re.compile(r"owner|console:\s*.*\w.*", re.IGNORECASE)
 MARKER = re.compile(r"last (?:checked|run):", re.IGNORECASE)
+# List, quote and emphasis characters that may stand before a marker.
+MARKER_PREFIX = re.compile(r"(?:(?:[-+*]|\d+[.)])\s+|>\s*|[*_]+)*")
 CHECKED_LINE = re.compile(rf"Last checked: ({DATE}), commit `[0-9a-f]{{7,40}}`")
 RUN_LINE = re.compile(rf"Last run: (?:never recorded|({DATE})(?:, .*\S)?)")
 PROCEDURE = re.compile(
-    r"(?<![a-z])(?:deploy|deployment|rollback|roll back|restore)(?![a-z])"
+    r"(?<![a-z])(?:deploy(?:ing|ments?|s)?|rollbacks?|roll(?:ing)? back"
+    r"|restor(?:es?|ing))(?![a-z])"
     r"|배포|롤백|되돌리기|복원|복구",
     re.IGNORECASE,
 )
@@ -73,7 +90,8 @@ ROLE_ADDRESSES = frozenset(
     "git support privacy security legal hello contact info noreply".split()
 )
 SAFE_DOMAIN = re.compile(
-    r"(?:.+\.)?example\.(?:com|org|net)|.+\.(?:example|test|invalid)"
+    r"(?:.+\.)?(?:example\.(?:com|org|net)|(?:your-?)?domain\.com)"
+    r"|.+\.(?:example|test|invalid)"
     r"|.+\.iam\.gserviceaccount\.com"
     r"|v?\d+\.\d+\.\d+[.-].*"  # a package version: pkg@1.2.3-beta.rc
     r"|.+\.(?:png|jpe?g|gif|webp|svg|ico|heic)",  # icon@2x.png
@@ -83,7 +101,9 @@ HOME_PATH = re.compile(
     r"(?:(?<![\w.~-])/(?:(Users)|home)/|(?<![A-Za-z0-9])[A-Za-z]:(?:\\{1,2}|/)Users"
     r"(?:\\{1,2}|/))(\w[\w.-]*)"
 )
-PLACEHOLDERS = frozenset("you user username name me runner example".split())
+PLACEHOLDERS = frozenset(
+    "you user username name me runner example settings node app about".split()
+)
 # A "+" and groups of digits; the digits are counted afterwards.
 PLUS_PHONE = re.compile(
     r"(?<![\w+.])\+[1-9]\d*(?:(?:[ -]?\(\d{1,4}\)[ -]?|[ -])\d+)*(?![\w]|[.,]\d)",
@@ -91,7 +111,7 @@ PLUS_PHONE = re.compile(
 )
 LOCAL_PHONE = re.compile(
     r"(?<![\w.+-])(?:"
-    r"01[016789]([ .-])\d{3,4}\1\d{4}"  # Korean mobile
+    r"01[016789]([ .-]?)\d{3,4}\1\d{4}"  # Korean mobile
     r"|0(?:2|3[1-3]|4[1-4]|5[1-5]|6[1-4]|70)-\d{3,4}-\d{4}"  # Korean landline
     r"|(?:1[ .-])?(?:\([2-9]\d\d\) ?\d{3}[ .-]|[2-9]\d\d([.-])\d{3}\2)\d{4}"  # US
     r")(?![\w]|[.-]\d)",
@@ -195,7 +215,11 @@ def cells(line: str) -> list[str]:
 
 
 def links(line: str) -> list[str]:
-    return [a or b for a, b in LINK.findall(CODE.sub("", line))]
+    line = CODE.sub("", line)
+    definition = DEFINITION.fullmatch(line)
+    if definition:
+        return [definition[1] or definition[2]]
+    return [a or b for a, b in LINK.findall(line)]
 
 
 def tables(text: str) -> list[tuple[int, list[str], list[tuple[int, list[str]]]]]:
@@ -243,6 +267,15 @@ def app_docs_table(text: str) -> tuple[int, list[tuple[int, list[str]]]]:
             if start < number < end:
                 return number, rows
     raise CannotRun("the home README has no App docs table")
+
+
+def role_of(cell: str) -> str | None:
+    """Read a role label, whatever link, emphasis or number is around it."""
+    label = re.sub(rf"\[([^\]]*)\]\({TARGET}\)", r"\1", cell)
+    label = re.sub(r"[*_`]", "", label).strip()
+    label = re.sub(r"^\d+[.)]?\s*", "", label)
+    label = re.sub(r"\s*\([^()]*\)$", "", label).lower()
+    return next((r for r, names in ROLES.items() if label in names), None)
 
 
 def find_path(root: Path, path: str) -> Path | None:
@@ -349,10 +382,12 @@ def role_files(
     listed = set()  # repository roots in the README row
     primaries = set()
     for line, row in rows:
-        label = row[0].strip("*_` ").lower()
-        role = next((r for r, names in ROLES.items() if label in names), None)
+        role = role_of(row[0])
         if role is None:
             continue
+        if role == "Release" and len(row) > 1 and not links(row[1]):
+            if NOT_NEEDED.fullmatch(row[1].strip("*_ ")):
+                linked.add(role)
         for number, target in enumerate(links(" | ".join(row[1:])), 1):
             found = resolve(target, readme, home, repos)
             if found is None:
@@ -371,7 +406,8 @@ def role_files(
                 continue
             repo, path = found
             linked.add(role)
-            if role == "README":
+            name = posixpath.basename(path).lower()
+            if role == "README" and name.startswith("readme"):
                 listed.add(repo.root)
             primary = (role, repo.root) not in primaries
             primaries.add((role, repo.root))
@@ -562,15 +598,26 @@ def check_ledger(
     doc: RoleFile, text: str, repos: dict[str, Repo], today: date
 ) -> list[Finding]:
     findings = []
-    found = False
-    for _, header, rows in tables(text):
+    found = False  # a ledger row exists
+    in_table = set()
+
+    def add(line, code, message):
+        findings.append(finding(doc, line, "error", code, message))
+
+    for start, header, rows in tables(text):
+        in_table.update((start, start + 1, *(n for n, _ in rows)))
         names = [h.strip("*_` ").lower() for h in header]
-        wanted = next(
-            (w for w in LEDGER_HEADERS if set(w) <= set(names)), None
-        )
-        if wanted is None:
+        wanted = max(LEDGER_HEADERS, key=lambda w: len(set(w) & set(names)))
+        missing = [name for name in wanted if name not in names]
+        if missing:
+            if len(wanted) - len(missing) >= 3:
+                add(
+                    start,
+                    "LEDGER_HEADERS",
+                    f"asset table lacks the columns: {', '.join(missing)}",
+                )
             continue
-        found = True
+        found = found or bool(rows)
         columns = [names.index(name) for name in wanted]
         keys = LEDGER_HEADERS[0]
         for line, row in rows:
@@ -580,10 +627,11 @@ def check_ledger(
             }
             unverified = any(is_unverified(cell) for cell in row)
             findings += check_row(doc, line, values, unverified, repos, today)
+    for line, content in visible_lines(text):
+        if content.lstrip().startswith("|") and line not in in_table:
+            add(line, "LEDGER_ROW", "a row that belongs to no table")
     if not found:
-        findings.append(
-            finding(doc, 1, "error", "LEDGER_MISSING", "no asset table")
-        )
+        add(1, "LEDGER_MISSING", "no asset table with a row")
     return findings
 
 
@@ -608,13 +656,15 @@ def check_markers(doc: RoleFile, text: str, today: date) -> list[Finding]:
             if not all(re.search(r"\w", reason) for reason in reasons):
                 add(number, "MARKER_FORMAT", "Unverified: a reason is required")
         stripped = line.strip()
-        marker = MARKER.match(stripped)
+        plain = re.sub(r"[*_]+", "", stripped[MARKER_PREFIX.match(stripped).end():])
+        marker = MARKER.match(plain)
         if not marker:
             continue
         run = marker[0].lower() == "last run:"
         (run_lines if run else checked_lines).append(number)
         name = "Last run" if run else "Last checked"
         match = (RUN_LINE if run else CHECKED_LINE).fullmatch(stripped)
+        # A decorated marker is wrong, but it is there: it counts as present.
         if not match:
             add(number, "MARKER_FORMAT", f"{name}: the line has the wrong form")
         elif match[1]:
@@ -800,7 +850,10 @@ def check_documents(
         findings += check_markers(max(docs, key=rank), text, today)
         findings += check_privacy(assets or docs[0], text)
         if gitleaks:
-            findings += scan_secrets(assets or docs[0], text, gitleaks)
+            secrets = scan_secrets(assets or docs[0], text, gitleaks)
+            findings += secrets
+            if any(f.code == "GITLEAKS_NOT_RUN" for f in secrets):
+                gitleaks = None  # it would fail again on every file
     return findings
 
 
@@ -854,14 +907,16 @@ def main(argv: list[str] | None = None) -> int:
         checked = check_documents(
             files, texts, repos, args.today or date.today(), gitleaks
         )
-        # One finding tells that Gitleaks did not run, not one per file.
-        failed = [f for f in checked if f.code == "GITLEAKS_NOT_RUN"]
-        if not gitleaks or failed:
-            checked = [f for f in checked if f.code != "GITLEAKS_NOT_RUN"]
+        # That Gitleaks did not run is about the check, not about one file.
+        checked = [
+            replace(f, repo=home.root.name, path=readme)
+            if f.code == "GITLEAKS_NOT_RUN"
+            else f
+            for f in checked
+        ]
+        if not gitleaks:
             doc = RoleFile("README", home, readme, True)
-            checked += scan_secrets(doc, "", None) if not gitleaks else [
-                finding(doc, 1, "error", failed[0].code, failed[0].message)
-            ]
+            checked += scan_secrets(doc, "", None)
         findings += [
             f
             for f in checked
@@ -898,4 +953,7 @@ def main(argv: list[str] | None = None) -> int:
 
 
 if __name__ == "__main__":
+    # A file name may not fit the encoding of the terminal.
+    for stream in (sys.stdout, sys.stderr):
+        stream.reconfigure(errors="backslashreplace")
     sys.exit(main())
