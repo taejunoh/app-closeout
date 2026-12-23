@@ -48,7 +48,7 @@ For an app you have shut down, it also records what still runs or costs money, w
 
 ## Install
 
-Use Git and Python 3.10+ on macOS or Linux. [Gitleaks](https://github.com/gitleaks/gitleaks) v8 is recommended: the skill scans for hardcoded secrets before it reads your files. Without it, the skill asks you first.
+Use Git and Python 3.10+ on macOS or Linux. [Gitleaks](https://github.com/gitleaks/gitleaks) v8 is recommended: the skill scans files, Git history and commit messages for secrets before it reads them. Without it, the skill asks you first.
 
 ```sh
 npx skills add taejunoh/app-closeout --skill app-closeout
