@@ -501,6 +501,44 @@ class ItemTests(Base):
         self.assertIn("NAME=", self.show("file:.env.example"))
         self.assertIn("fine", self.show("file:good"))
 
+    def test_untracked_documents(self):
+        hint = "Untracked documents can be read with --show untracked:PATH"
+        commit(self.repo, "Start", a__md="words\n", __gitignore="ignored.md\nprivate/\n")
+        (self.repo / "code.js").write_text("words\n")
+        self.assertNotIn(hint, self.survey())
+        (self.tmp / "outside.md").write_text("words\n")
+        (self.repo / "docs").mkdir()
+        (self.repo / "private").mkdir()
+        (self.repo / "docs/계획.md").write_text("The server stops Friday\n")
+        (self.repo / "docs/key.txt").write_text(f"before\n{TOKEN}\nafter\n")
+        (self.repo / "--output=x.md").write_text("An odd name\n")
+        for name, target in (("out.md", "../outside.md"), ("in.md", "a.md"), ("dir", "private")):
+            (self.repo / name).symlink_to(target)
+        for name, text in (("ignored.md", "words"), ("private/b.md", "words"), (".env.md", "words"),
+                           ("id_rsa.txt", "words"), ("big.md", "words " * 40_000), ("bin.txt", "words\0")):
+            (self.repo / name).write_text(text)
+        text = self.survey()
+        self.assertEqual(text.count(hint), 1)
+        self.assertIn("?? docs/\n", text)
+        shown = self.show("untracked:docs/계획.md", "untracked:docs/key.txt", "untracked:--output=x.md")
+        self.assertIn("The server stops Friday", shown)
+        self.assertIn("before\n[withheld: possible secret, github-pat]\nafter", shown)
+        self.assertIn("An odd name", shown)
+        for item in ("a.md", "code.js", "ignored.md", "private/b.md", "dir/b.md", "out.md", "in.md", ".env.md",
+                     "id_rsa.txt", "big.md", "bin.txt", "docs", "docs/", "../outside.md", str(self.tmp / "outside.md"),
+                     "--others", "-z", "missing.md", ":(glob)**"):
+            with self.subTest(item):
+                shown = self.show(f"untracked:{item}", status=1)
+                self.assertIn("refused: ", shown)
+                self.assertNotIn("words", shown)
+        self.assertIn("refused: not a valid item", self.show("untracked:", status=1))
+        self.assertIn("refused: too large", self.show("untracked:big.md", status=1))
+        for tools, reason in (({}, "needs gitleaks"), ({"gitleaks": "print('[]')"}, "gitleaks failed")):
+            self.tools(**tools)
+            shown = self.show("untracked:docs/계획.md", status=1)
+            self.assertIn(reason, shown)
+            self.assertNotIn("Friday", shown)
+
     def test_no_program_of_the_repository_runs(self):
         mark = self.tmp / "ran"
         script = self.tmp / "run.sh"
