@@ -150,10 +150,10 @@ class Base(unittest.TestCase):
     def repo(self, name, origin, files):
         return make_repo(self.tmp / name, origin, files)
 
-    def load(self, root, *, home=False):
-        key = (str(root), home)
+    def load(self, root, *, home=False, local=False):
+        key = (str(root), home, local)
         if key not in self.cache:
-            self.cache[key] = LOAD_REPO(root, home=home)
+            self.cache[key] = LOAD_REPO(root, home=home, local=local)
         return self.cache[key]
 
     def run_cli(self, *args):
@@ -1303,9 +1303,11 @@ class ReviewFindingTests(CheckBase):
             "ssh://git@ssh.github.com.evil.test/acme/notes",
         ):
             self.assertIsNone(self.d.github_slug(url), url)
-        skill = (ROOT / "skills/app-closeout/SKILL.md").read_text("utf-8")
-        self.assertIn("2 means it could not run.", skill)
-        self.assertIn("`--repo` need a GitHub origin.", skill)
+        operations = (
+            ROOT / "skills/app-closeout/references/operations.md"
+        ).read_text("utf-8")
+        self.assertIn("2 means it could not run.", operations)
+        self.assertIn("`--repo` need a GitHub origin.", operations)
 
     def test_unseparated_mobile(self):
         for value in ("010" + "12345678", "011" + "1234567"):
@@ -1390,6 +1392,281 @@ class ReviewFindingTests(CheckBase):
         )
         self.assertEqual(self.codes(), ["GITLEAKS_NOT_RUN"])
         self.assertEqual(len(log.read_text().split()), 1)
+
+
+ENGLISH = """# Tidepool project record
+
+## At a glance
+
+- **What:** a tide table for swimmers
+- **State:** Paused. Last work 2026-01-15
+
+## Resume
+
+### First to-dos
+
+1. Finish the sync in `src/sync.js`. Done when: its test passes
+
+## Features
+
+| Feature | State | Where | Evidence |
+|---|---|---|---|
+| Sign in | Works | `src/auth.js` | `test/auth.test.js` |
+| Widgets | Not started | - | - |
+
+## History
+
+| When | What happened | Evidence |
+|---|---|---|
+| 2025-10 | First release | Not recorded |
+
+### Decision: SQLite
+
+- **Why:** Not recorded
+- **Evidence:** `HASH`
+
+## Where to look
+
+- Base commit: `HASH`
+"""
+KOREAN = """# 물때 프로젝트 기록
+
+## 한눈에
+
+- **상태:** 종료. 마지막 작업 2026-01-15
+
+## 다시 시작하기
+
+**먼저 할 일**
+
+없음
+
+## 기능 상태
+
+| 기능 | 상태 | 위치 | 근거 |
+|---|---|---|---|
+| 로그인 | 됨 | `src/auth.js` | `HASH` |
+| 동기화 | 하다 멈춤 | `src/sync.js` | 기록 없음 |
+
+## 지나온 과정
+
+| 언제 | 일 | 근거 |
+|---|---|---|
+| 2025-10 | 첫 출시 | 태그 `v1.0.0` |
+
+### 문제： 동기화 실패
+
+- **근거：** 기록 없음
+
+## 찾아보기
+
+- **기준 커밋：** `HASH`
+"""
+
+
+class ReportTests(Base):
+    PATH = "docs/project-report.md"
+
+    def setUp(self):
+        super().setUp()
+        self.head = self.commit(self.web)
+
+    def commit(self, repo):
+        self.git(
+            repo, "-c", "user.name=t", "-c", "user.email=t@example.test",
+            "commit", "-q", "--allow-empty", "-m", "x",
+        )
+        return subprocess.run(
+            ["git", "-C", repo, "rev-parse", "--short=10", "HEAD"],
+            env=ENV, check=True, capture_output=True, text=True,
+        ).stdout.strip()
+
+    def report(self, text=ENGLISH, *, home=None, repos=()):
+        home = home or self.web
+        self.write(home / self.PATH, text.replace("HASH", self.head))
+        args = ["--home", home, "--report", self.PATH, "--json"]
+        for repo in repos:
+            args += ["--repo", repo]
+        result = self.run_cli(*args)
+        self.assertIn(result.returncode, (0, 1), result.stderr)
+        return json.loads(result.stdout)["findings"]
+
+    def found(self, old="", new="", **kwargs):
+        self.assertIn(old, ENGLISH)
+        text = ENGLISH.replace(old, new, 1) if old else ENGLISH + new
+        return [(f["level"], f["code"]) for f in self.report(text, **kwargs)]
+
+    def test_examples_pass_without_app_docs(self):
+        (self.web / "README.md").unlink()
+        self.assertEqual(self.report(ENGLISH), [])
+        self.assertEqual(self.report(KOREAN), [])
+
+    def test_template_in_reference_passes(self):
+        text = (ROOT / "skills/app-closeout/references/report.md").read_text(
+            "utf-8"
+        )
+        (template,) = re.findall(r"^```md\n(.*?)^```", text, re.M | re.S)
+        self.assertIn("1a2b3c4", template)
+        self.assertEqual(self.report(template.replace("1a2b3c4", "HASH")), [])
+
+    def test_section(self):
+        for old, new in (
+            ("## Features", "## Functions"),
+            ("## Where to look", "## Resume\n\n## Where to look"),
+        ):
+            self.assertIn(("error", "REPORT_SECTION"), self.found(old, new), new)
+        head, rest = ENGLISH.split("## Resume")
+        resume, rest = rest.split("## Features")
+        swapped = f"## Resume{resume}" + head + "## Features" + rest
+        self.assertEqual(
+            [f["code"] for f in self.report(swapped)], ["REPORT_SECTION"]
+        )
+
+    def test_resume_todo(self):
+        item = "1. Finish the sync in `src/sync.js`. Done when: its test passes"
+        error = [("error", "RESUME_TODO")]
+        self.assertEqual(self.found(item, "None"), error)
+        self.assertEqual(self.found("### First to-dos", "### Later"), error)
+        self.assertEqual(
+            self.found(item, "1. a\n2. b\n3. c\n4. d"),
+            [("warning", "RESUME_TODO")],
+        )
+        self.assertEqual(self.found(item, "1. a\n   1. b\n2. c\n3. d"), [])
+        done = ENGLISH.replace("Paused.", "Shut down.").replace(item, "- None")
+        self.assertEqual(self.report(done), [])
+
+    def test_evidence(self):
+        error = [("error", "REPORT_EVIDENCE")]
+        for old, new in (
+            ("`test/auth.test.js` |", " |"),
+            ("First release | Not recorded", "First release | -"),
+            ("- **Evidence:** `HASH`", "- **Evidence:**"),
+        ):
+            self.assertEqual(self.found(old, new), error, new)
+
+    def test_feature_state(self):
+        self.assertEqual(
+            self.found("| Works |", "| Done |"), [("error", "FEATURE_STATE")]
+        )
+        self.assertEqual(self.found("| Works |", "| **Code only** |"), [])
+
+    def test_base_commit(self):
+        error = [("error", "RESUME_BASE")]
+        line = "- Base commit: `HASH`"
+        self.assertEqual(self.found(line, "- Code"), error)
+        self.assertEqual(self.found(line, "- Base commit: `0000000`"), error)
+        self.assertEqual(
+            self.found(line, line + "\n- Base commit (other): `abc1234`"),
+            [("warning", "RESUME_BASE")],
+        )
+
+    def test_several_repositories(self):
+        other = self.commit(self.mobile)
+        line = "- Base commit: `HASH`"
+        named = f"{line}\n- Base commit (tidepool-mobile): `{other}`"
+        repos = [self.mobile]
+        self.assertEqual(self.found(line, named, repos=repos), [])
+        wrong = f"{line}\n- Base commit (mobile): `0000000`"
+        self.assertEqual(
+            self.found(line, wrong, repos=repos), [("error", "RESUME_BASE")]
+        )
+
+    def test_repository_without_github_origin(self):
+        other = self.repo("notes-api", None, {"a": "1\n"})
+        head = self.commit(other)
+        line = "- Base commit: `HASH`"
+        named = f"{line}\n- Base commit (notes-api): `{head}`\n- See `{head}`"
+        self.assertEqual(self.found(line, named, repos=[other]), [])
+        wrong = f"{line}\n- Base commit (notes-api): `0000000`"
+        self.assertEqual(
+            self.found(line, wrong, repos=[other]), [("error", "RESUME_BASE")]
+        )
+        # Only a project record may name one.
+        self.cannot_run("--home", self.web, "--repo", other)
+
+    def test_unknown_hash_with_a_repository_not_given(self):
+        line = "- Base commit: `HASH`"
+        named = f"{line}\n- Base commit (other): `abc1234`\n- See `abc1235`"
+        self.assertEqual(
+            self.found(line, named),
+            [("warning", "RESUME_BASE"), ("warning", "REF_UNKNOWN")],
+        )
+
+    def test_no_program_of_a_repository_runs(self):
+        mark = self.tmp / "ran"
+        script = self.tmp / "monitor.sh"
+        script.write_text(f"#!/bin/sh\necho ran >> '{mark}'\n")
+        script.chmod(0o755)
+        self.git(self.web, "config", "core.fsmonitor", str(script))
+        self.assertEqual(self.found(), [])
+        self.assertFalse(mark.exists())
+
+    def test_shallow_clone(self):
+        old = self.head
+        self.head = self.commit(self.web)
+        clone = self.tmp / "shallow"
+        subprocess.run(
+            ["git", "clone", "-q", "--depth", "1", self.web.as_uri(), clone],
+            env=ENV, check=True, capture_output=True,
+        )
+        line = "- Base commit: `HASH`"
+        self.assertEqual(self.found(home=clone), [])
+        found = self.report(
+            ENGLISH.replace(line, f"- Base commit: `{old}`"), home=clone
+        )
+        self.assertEqual(
+            [(f["level"], f["code"]) for f in found],
+            [("warning", "RESUME_BASE")],
+        )
+        self.assertIn("shallow", found[0]["message"])
+
+    def test_ref_unknown(self):
+        self.assertEqual(
+            self.found(new="See `abc1234`.\n"), [("error", "REF_UNKNOWN")]
+        )
+        url = "https://github.com/acme/other/blob/HEAD/a.md"
+        fine = f"`1234567` `abcdefg` `HASH`\n```\n`abc1234`\n```\n[o]({url}) `abc1234`\n"
+        self.assertEqual(self.found(new=fine), [])
+
+    def test_long(self):
+        warning = [("warning", "REPORT_LONG")]
+        self.assertEqual(self.found(new="가" * 4600 + "\n"), warning)
+        self.assertEqual(self.found(new="```\n" + "a" * 9100 + "\n```\n"), [])
+        row = "| 2025-10 | First release | Not recorded |\n"
+        self.assertEqual(self.found(row, row * 11), warning)
+        for kind, limit in (("Decision", 4), ("Problem", 3)):
+            item = f"### {kind}: x\n\nEvidence: #1\n\n"
+            end = "## Where to look"
+            self.assertEqual(self.found(end, item * limit + end), [], kind)
+            self.assertEqual(
+                self.found(end, item * (limit + 1) + end),
+                warning,
+                kind,
+            )
+
+    def test_shared_checks(self):
+        self.assertEqual(
+            self.found(new="[x](none.md) someone@corp.io\nLast run: soon\n"),
+            [("error", "EMAIL"), ("error", "LINK_UNTRACKED")],
+        )
+
+    def test_cannot_run(self):
+        self.write(self.web / ".gitignore", "secret.md\n")
+        self.write(self.web / "secret.md", ENGLISH)
+        self.write(self.tmp / "out.md", ENGLISH)
+        for path in ("docs/none.md", "../out.md", self.tmp / "out.md", "secret.md"):
+            self.cannot_run("--home", self.web, "--report", path)
+
+    def test_app_docs_report_row(self):
+        for label in ("Report", "리포트", "기록"):
+            text = readme(**{label: f"[r]({self.PATH})"})
+            self.write(self.web / "README.md", text)
+            self.write(self.web / self.PATH, ENGLISH.replace("HASH", self.head))
+            self.assertEqual(self.codes(), [], label)
+        self.write(self.web / self.PATH, "Last checked: soon\n")
+        codes = self.codes()
+        self.assertIn("REPORT_SECTION", codes)
+        self.assertNotIn("MARKER_FORMAT", codes)
 
 
 class SubprocessTests(Base):

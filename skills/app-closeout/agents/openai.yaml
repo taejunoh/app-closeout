@@ -1,4 +1,4 @@
 interface:
   display_name: "App Closeout"
-  short_description: "Write and verify operating documents for a finished app"
-  default_prompt: "Use $app-closeout to write and verify the operating documents for this finished app."
+  short_description: "Record a paused or finished app so it can be resumed"
+  default_prompt: "Use $app-closeout to write the project record for this app so I can pick it up again later."

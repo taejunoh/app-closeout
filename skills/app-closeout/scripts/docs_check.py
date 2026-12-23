@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
-"""Check the app documents listed in the home README's "App docs" table."""
+"""Check the app documents listed in the home README's "App docs" table,
+or one project record given with --report."""
 import argparse
 from collections.abc import Iterator
 from dataclasses import asdict, dataclass, replace
@@ -23,6 +24,7 @@ ROLES = {
     "Operations": ("operations", "운영"),
     "Release": ("release", "출시"),
     "Assets": ("assets", "자산"),
+    "Report": ("report", "리포트", "기록"),  # accepted, never required
 }
 # A fence may open on a list or quote line.
 FENCE = re.compile(r"\s*(?:(?:[-*+]|\d+[.)]|>)\s+)*(`{3,}|~{3,})(.*)")
@@ -118,6 +120,28 @@ LOCAL_PHONE = re.compile(
     re.ASCII,
 )
 RULE_ID = re.compile(r"[A-Za-z0-9_-]+")
+# The five "##" headings of a project record, in their order.
+SECTIONS = (
+    ("At a glance", "한눈에"),
+    ("Resume", "다시 시작하기"),
+    ("Features", "기능 상태"),
+    ("History", "지나온 과정"),
+    ("Where to look", "찾아보기"),
+)
+TODO_TITLES = ("first to-dos", "먼저 할 일")
+NOT_STARTED = ("not started", "시작 안 함")
+FEATURE_STATES = (
+    "works", "됨", "code only", "코드만 있음", "half-done", "하다 멈춤",
+    *NOT_STARTED,
+)
+DONE_STATE = re.compile(r"(?:finished|shut down|완료|종료)", re.IGNORECASE)
+NO_TODO = re.compile(r"(?:none|없음)(?!\w)", re.IGNORECASE)
+NUMBERED = re.compile(r"(\s*)\d+[.)]\s+\S")
+BOLD_LINE = re.compile(r"\s*(\*\*|__)(.+?)\1\s*[:：]?\s*")
+ITEM_TITLE = re.compile(r"(decision|problem|결정|문제)\s*[:：]", re.IGNORECASE)
+HASH = re.compile(r"(?<![0-9A-Za-z])[0-9a-fA-F]{7,40}(?![0-9A-Za-z])")
+PROSE_LIMIT = 9000  # display columns
+TIMELINE_LIMIT, DECISION_LIMIT, PROBLEM_LIMIT = 10, 5, 3
 GITLEAKS_ARGS = (
     "--redact=100", "--exit-code", "23", "--no-banner", "--no-color",
     "--log-level", "error", "--ignore-gitleaks-allow",
@@ -158,14 +182,44 @@ def nfc(text: str) -> str:
     return unicodedata.normalize("NFC", text)
 
 
+def git_env() -> dict[str, str]:
+    """No setting of a checked repository may run a program."""
+    keep = (
+        "GIT_CONFIG_GLOBAL", "GIT_CONFIG_SYSTEM", "GIT_CONFIG_NOSYSTEM",
+        "GIT_CEILING_DIRECTORIES",
+    )
+    env = {
+        key: value
+        for key, value in os.environ.items()
+        if key in keep or not key.startswith("GIT_")
+    }
+    env.update(
+        GIT_OPTIONAL_LOCKS="0", GIT_TERMINAL_PROMPT="0", GIT_NO_LAZY_FETCH="1",
+        GIT_NO_REPLACE_OBJECTS="1", GIT_ALLOW_PROTOCOL="none",
+        GIT_PAGER="cat", PAGER="cat", LC_ALL="C",
+    )
+    settings = (
+        ("core.hooksPath", os.devnull), ("core.fsmonitor", "false"),
+        ("core.quotePath", "false"), ("core.pager", "cat"), ("color.ui", "false"),
+    )
+    env["GIT_CONFIG_COUNT"] = str(len(settings))
+    for number, (key, value) in enumerate(settings):
+        env[f"GIT_CONFIG_KEY_{number}"] = key
+        env[f"GIT_CONFIG_VALUE_{number}"] = value
+    return env
+
+
 def git(root: Path, *args: str) -> subprocess.CompletedProcess:
     try:
-        return subprocess.run(["git", "-C", root, *args], capture_output=True)
+        return subprocess.run(
+            ["git", "--no-pager", "-C", root, *args],
+            stdin=subprocess.DEVNULL, capture_output=True, env=git_env(),
+        )
     except OSError:
         raise CannotRun("git could not be run") from None
 
 
-def load_repo(root: Path, *, home: bool = False) -> Repo:
+def load_repo(root: Path, *, home: bool = False, local: bool = False) -> Repo:
     name = "--home" if home else "--repo"
     error = CannotRun(f"a {name} path is not the top folder of a git repository")
     if not root.is_dir():
@@ -180,7 +234,7 @@ def load_repo(root: Path, *, home: bool = False) -> Repo:
     slug = None
     if not origin.returncode:
         slug = github_slug(os.fsdecode(origin.stdout).strip())
-    if slug is None and not home:
+    if slug is None and not (home or local):
         raise CannotRun(f"repository {root.name} has no GitHub origin")
     files = git(root, "ls-files", "-z")
     if files.returncode:
@@ -419,7 +473,7 @@ def role_files(
                     (role, repo.root, path), RoleFile(role, repo, path, primary)
                 )
     for role in ROLES:
-        if role not in linked:
+        if role != "Report" and role not in linked:
             error(header, "ROLE_MISSING", f"{role} has no file link")
     for repo in {r.root: r for r in (home, *repos.values())}.values():
         if repo.root not in listed:
@@ -750,7 +804,7 @@ PRIVACY_RULES = (
 
 def check_privacy(doc: RoleFile, text: str) -> list[Finding]:
     """Look at every line, code blocks included."""
-    level = "error" if doc.role == "Assets" else "warning"
+    level = "error" if doc.role in ("Assets", "Report") else "warning"
     return [
         finding(doc, number, level, code, f"looks like {what}")
         for number, line in enumerate(text.splitlines(), 1)
@@ -824,6 +878,265 @@ def scan_secrets(
     ]
 
 
+def labelled(line: str, names: str) -> re.Match | None:
+    """Match "- **Label (repo):** value"; groups are the repo and the value."""
+    return re.fullmatch(
+        rf"\s*(?:[-*+]\s+)?(?:\*\*|__)?\s*(?:{names})"
+        r"(?:\s*[(（]([^()（）]*)[)）])?\s*(?:\*\*|__)?\s*[:：]"
+        r"(?:\*\*|__)?\s*(.*)",
+        line,
+        re.IGNORECASE,
+    )
+
+
+def bare(text: str) -> str:
+    """The text without emphasis and code marks, in lower case."""
+    return re.sub(r"[*_`]", "", text).strip().lower()
+
+
+def commit_state(repo: Repo, name: str) -> str:
+    """Return "found", "missing" or "shallow" for a commit hash."""
+    if not git(repo.root, "cat-file", "-e", f"{name}^{{commit}}").returncode:
+        return "found"
+    shallow = git(repo.root, "rev-parse", "--is-shallow-repository")
+    return "shallow" if shallow.stdout.strip() == b"true" else "missing"
+
+
+def repo_names(repo: Repo) -> set[str]:
+    names = {repo.root.name.lower()}
+    if repo.slug:
+        names |= {repo.slug, repo.slug.split("/")[1]}
+    return names
+
+
+def check_report(
+    doc: RoleFile, text: str, repos: dict[str, Repo]
+) -> list[Finding]:
+    """Check the shape and the commit hashes of a project record."""
+    text = nfc(text)
+    findings = []
+    given = list({r.root: r for r in (doc.repo, *repos.values())}.values())
+    lines = list(visible_lines(text))
+    headings = []
+    for number, line in lines:
+        match = HEADING.match(line)
+        if match:
+            title = re.sub(r"\s+#+\s*$", "", match[2] or "")
+            headings.append((number, len(match[1]), bare(title)))
+
+    def add(line, code, message, level="error"):
+        findings.append(finding(doc, line, level, code, message))
+
+    def end_of(start, level):
+        return next(
+            (n for n, other, _ in headings if n > start and other <= level),
+            float("inf"),
+        )
+
+    def between(start, end):
+        return [(n, c) for n, c in lines if start < n < end]
+
+    bounds, previous = {}, 0
+    for english, korean in SECTIONS:
+        names = (english.lower(), korean)
+        found = [n for n, lv, t in headings if lv == 2 and t in names]
+        if not found:
+            add(1, "REPORT_SECTION", f"{english}: add this ## heading")
+            continue
+        for number in found[1:]:
+            add(number, "REPORT_SECTION", f"{english}: keep one such heading")
+        if found[0] < previous:
+            add(found[0], "REPORT_SECTION", f"{english}: heading out of order")
+        previous = max(previous, found[0])
+        bounds[english] = found[0], end_of(found[0], 2)
+
+    def section(name):
+        return between(*bounds[name]) if name in bounds else []
+
+    # First to-dos.
+    if "Resume" in bounds:
+        start, end = bounds["Resume"]
+        heading = next(
+            (
+                (n, lv)
+                for n, lv, t in headings
+                if start < n < end and t.rstrip(":： ") in TODO_TITLES
+            ),
+            None,
+        )
+        if heading:
+            at, stop = heading[0], min(end, end_of(*heading))
+        else:
+            at = next(
+                (
+                    n
+                    for n, c in section("Resume")
+                    if (m := BOLD_LINE.fullmatch(c))
+                    and bare(m[2]).rstrip(":： ") in TODO_TITLES
+                ),
+                None,
+            )
+            stop = next(
+                (
+                    n
+                    for n, c in section("Resume")
+                    if at and n > at
+                    and (HEADING.match(c) or BOLD_LINE.fullmatch(c))
+                ),
+                end,
+            )
+        if at is None:
+            add(start, "RESUME_TODO", "add First to-dos with a numbered item")
+        else:
+            body = between(at, stop)
+            items = [m for _, c in body if (m := NUMBERED.match(c))]
+            done = any(
+                (m := labelled(c, "state|상태")) and DONE_STATE.match(bare(m[2]))
+                for _, c in section("At a glance")
+            )
+            none = any(
+                NO_TODO.match(bare(re.sub(r"^\s*[-*+]\s+", "", c)))
+                for _, c in body
+            )
+            if not items and not (done and none):
+                add(at, "RESUME_TODO", "First to-dos: add a numbered item")
+            elif sum(len(m[1]) < 3 for m in items) > 3:
+                add(at, "RESUME_TODO", "First to-dos: keep 3 or fewer", "warning")
+
+    # Table rows of Features and History, and their evidence.
+    timeline = []
+    for start, header, rows in tables(text):
+        for name in ("Features", "History"):
+            if name not in bounds or not bounds[name][0] < start < bounds[name][1]:
+                continue
+            names = [bare(h) for h in header]
+            column = next(
+                (i for i, h in enumerate(names) if h in ("state", "상태")), 1
+            )
+            for line, row in rows:
+                state = bare(row[column]) if column < len(row) else ""
+                last = len(header) - 1
+                evidence = bare(row[last]) if last < len(row) else ""
+                if name == "History":
+                    timeline.append(line)
+                elif state not in FEATURE_STATES:
+                    add(
+                        line,
+                        "FEATURE_STATE",
+                        "State: use Works, Code only, Half-done or Not started",
+                    )
+                unstarted = name == "Features" and state in NOT_STARTED
+                if not evidence or (evidence == "-" and not unstarted):
+                    add(line, "REPORT_EVIDENCE", "row has no evidence")
+
+    # Decisions and problems.
+    items = {"decision": [], "problem": []}
+    for number, level, title in headings:
+        match = ITEM_TITLE.match(title)
+        start, end = bounds.get("History", (0, 0))
+        if level != 3 or not match or not start < number < end:
+            continue
+        kind = {"결정": "decision", "문제": "problem"}.get(match[1], match[1])
+        items[kind].append(number)
+        if not any(
+            (m := labelled(c, "evidence|근거")) and bare(m[2]) not in ("", "-")
+            for _, c in between(number, end_of(number, 3))
+        ):
+            add(number, "REPORT_EVIDENCE", "add an Evidence: line")
+
+    # Base commits.
+    base_lines, home_found, not_given = set(), False, False
+    start, _ = bounds.get("Where to look", (1, 0))
+    for line, content in section("Where to look"):
+        match = labelled(content, "base commit|기준 커밋")
+        if not match:
+            continue
+        base_lines.add(line)
+        name = bare(match[1] or "")
+        named = [r for r in given if name in repo_names(r)] if name else [doc.repo]
+        if not named:
+            not_given = True
+            add(
+                line,
+                "RESUME_BASE",
+                "Base commit: repository not given, not checked",
+                "warning",
+            )
+            continue
+        repo = named[0]
+        home_found = home_found or repo.root == doc.repo.root
+        value = HASH.search(match[2])
+        state = commit_state(repo, value[0]) if value else "missing"
+        if state == "shallow":
+            add(
+                line,
+                "RESUME_BASE",
+                "Base commit: not in this shallow clone, fetch the full history",
+                "warning",
+            )
+        elif state == "missing":
+            add(line, "RESUME_BASE", f"Base commit: not a commit in {repo.root.name}")
+    if not home_found:
+        add(start, "RESUME_BASE", "add a Base commit: line under Where to look")
+
+    # Hashes anywhere else.
+    for line, content in lines:
+        if line in base_lines:
+            continue
+        others = any(
+            (url := BLOB.fullmatch(re.split(r"[?#]", t)[0]))
+            and f"{url[1]}/{url[2]}".lower() not in repos
+            or (slug := github_slug(t))
+            and slug not in repos
+            for t in links(content)
+        )
+        if others:
+            continue
+        for _, span in CODE.findall(content):
+            value = span.strip()
+            if not (
+                HASH.fullmatch(value)
+                and re.search(r"\d", value)
+                and re.search(r"[A-Za-z]", value)
+            ):
+                continue
+            states = [commit_state(repo, value) for repo in given]
+            if "found" in states:
+                continue
+            if "shallow" in states:
+                add(
+                    line,
+                    "REF_UNKNOWN",
+                    "hash not in this shallow clone, fetch the full history",
+                    "warning",
+                )
+            elif not_given:
+                add(
+                    line,
+                    "REF_UNKNOWN",
+                    "hash not checked, a named repository was not given",
+                    "warning",
+                )
+            else:
+                add(line, "REF_UNKNOWN", "hash is no commit in a given repository")
+
+    # Length.
+    width = sum(
+        2 if unicodedata.east_asian_width(char) in "WF" else 1
+        for _, content in lines
+        for char in content.strip()
+    )
+    for count, limit, what in (
+        (width, PROSE_LIMIT, "columns of text"),
+        (len(timeline), TIMELINE_LIMIT, "timeline rows"),
+        (len(items["decision"]), DECISION_LIMIT, "decisions"),
+        (len(items["problem"]), PROBLEM_LIMIT, "problems"),
+    ):
+        if count > limit:
+            add(1, "REPORT_LONG", f"over {limit} {what}: shorten", "warning")
+    return findings
+
+
 def check_documents(
     files: list[RoleFile],
     texts: dict[tuple[str, str], str],
@@ -849,8 +1162,14 @@ def check_documents(
         assets = next((d for d in docs if d.role == "Assets"), None)
         if assets:
             findings += check_ledger(assets, text, repos, today)
-        findings += check_markers(max(docs, key=rank), text, today)
-        findings += check_privacy(assets or docs[0], text)
+        report = next((d for d in docs if d.role == "Report"), None)
+        if report:
+            findings += check_report(report, text, repos)
+        # A record alone has no Last checked or Last run rules.
+        others = [d for d in docs if d.role != "Report"]
+        if others:
+            findings += check_markers(max(others, key=rank), text, today)
+        findings += check_privacy(assets or report or docs[0], text)
         if gitleaks:
             secrets = scan_secrets(assets or docs[0], text, gitleaks)
             findings += secrets
@@ -866,9 +1185,10 @@ class Parser(argparse.ArgumentParser):
         self.exit(2, f"{self.prog}: invalid arguments\n")
 
 
-def load_all(home_path: Path, repo_paths: list[Path]):
+def load_all(home_path: Path, repo_paths: list[Path], *, local: bool = False):
+    """With local, a repository without a GitHub origin goes by its folder."""
     home = load_repo(home_path, home=True)
-    given = [home, *(load_repo(path) for path in repo_paths)]
+    given = [home, *(load_repo(path, local=local) for path in repo_paths)]
     roots, repos = set(), {}
     for repo in given:
         if repo.root in roots or repo.slug in repos:
@@ -876,7 +1196,20 @@ def load_all(home_path: Path, repo_paths: list[Path]):
         roots.add(repo.root)
         if repo.slug:
             repos[repo.slug] = repo
+        elif repo is not home:
+            repos[str(repo.root)] = repo  # never equal to an owner/name
     return home, repos
+
+
+def report_file(home: Repo, name: str) -> RoleFile:
+    """The --report file: a tracked or new file of the home repository."""
+    if os.path.isabs(name):
+        name = os.path.relpath(os.path.realpath(name), home.root)
+    path = nfc(posixpath.normpath(name))
+    problem = doc_problem(home, path)
+    if problem:
+        raise CannotRun(f"the --report path {problem[1]}")
+    return RoleFile("Report", home, path, True)
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -885,6 +1218,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument(
         "--repo", action="append", default=[], type=Path, metavar="REPO"
     )
+    parser.add_argument("--report", metavar="PATH")
     parser.add_argument("--today", type=iso_date, metavar="YYYY-MM-DD")
     parser.add_argument("--json", action="store_true")
     try:
@@ -892,8 +1226,13 @@ def main(argv: list[str] | None = None) -> int:
     except SystemExit as stop:
         return stop.code
     try:
-        home, repos = load_all(args.home, args.repo)
-        files, findings = role_files(home, repos)
+        home, repos = load_all(
+            args.home, args.repo, local=args.report is not None
+        )
+        if args.report is None:
+            files, findings = role_files(home, repos)
+        else:
+            files, findings = [report_file(home, args.report)], []
         texts = {
             (str(f.repo.root), f.path): read_text(f.repo, f.path) for f in files
         }
@@ -904,7 +1243,8 @@ def main(argv: list[str] | None = None) -> int:
         )
         # The App docs table already reports its own broken links.
         table_lines = {f.line for f in findings if f.code.startswith("DOC_")}
-        readme = home_readme(home)
+        # Findings about the whole run are filed under this document.
+        readme = home_readme(home) if args.report is None else files[0].path
         gitleaks = shutil.which("gitleaks")
         checked = check_documents(
             files, texts, repos, args.today or date.today(), gitleaks
