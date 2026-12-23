@@ -5,6 +5,8 @@ description: "Write one project record for an app that is paused, finished or sh
 
 # App Closeout
 
+**The first command in any repository is `survey.py`**, described below. Run no `git log`, `git show`, `git diff` or `gh` of your own before or after it: they can print a key.
+
 Talk to the user in their language. Write the project record in the language of their request, because they are its reader. Write operating documents in the language the app's existing documents use, or the user's when there are none.
 
 | The owner wants | Do |
@@ -53,7 +55,7 @@ One file, `docs/project-report.md`, that shows what was done and lets someone re
    python3 -B "$S/scripts/docs_check.py" --home HOME_REPO --report docs/project-report.md
    ```
 
-   Then have a fresh agent, when one is available, compare every reason, cause, feature state, number and first to-do with its evidence, as if someone else had written them. It only reads. Fix or remove what does not hold.
+   Then have a fresh agent, when one is available, compare every reason, cause, feature state, number and first to-do with its evidence, as if someone else had written them. It only reads. It also names every sentence in At a glance and History that someone new to the project would not understand. Fix or remove what does not hold, and rewrite what is unclear.
 5. **Report** in chat, briefly: first that the file must be committed to be kept, and what a push would trigger. Then unsaved work that exists only on this computer, what is not recorded, and anything kept out of the file: exposed keys, unfixed security problems, user or revenue numbers, wrong lines in other documents. End by saying that operating documents can be added on request.
 
 ## Resume

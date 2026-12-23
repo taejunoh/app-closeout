@@ -38,13 +38,16 @@ Abridged from a run on a [sample app](evals/paused.md):
 > | Email reminders | Code only | `src/reminders.js` |
 > | CSV export | Half-done | branch `csv-export` |
 > | Sharing links | Not started | None |
+>
+> **Key decision: entries are kept in one file, not a database**
+> The alternative was SQLite, a small database, but it could not be installed on the server the app would run on. One person logging a few plants does not need a database either.
 
 | Section | Answers |
 |---|---|
 | At a glance | What is it, why did it stop, how far did it get? |
 | Resume | What do I do first? How do I open it? What is still running? What is dangerous? |
 | Features | What works, what only exists as code, what is half-done? |
-| History | What happened when, what was decided and why, what went wrong? |
+| History | What happened when, what was decided and why, what went wrong? Told so that someone new to the project can follow. |
 | Where to look | Which files and documents hold the rest? What was not read? |
 
 It also looks for work that exists only on your computer: uncommitted changes, stashes and branches you never pushed.
@@ -98,7 +101,7 @@ It finds missing sections and evidence, unknown commits, broken links, personal 
 ## Results
 
 - **Real projects.** On two stopped apps of 246 and 312 commits, it found the reason for stopping, the half-done work and what was still running. On one it pointed to a branch of 15 files that had never been pushed. Checking against the sources still turned up mistakes, such as a test failure that a later run no longer showed.
-- **Secrets.** In four early runs, a planted key reached the conversation twice. Since the skill reads history only through [a script that scans first](skills/app-closeout/scripts/survey.py), it was zero of five.
+- **Secrets.** In four early runs, a planted key reached the conversation twice. Since the skill reads history only through [a script that scans first](skills/app-closeout/scripts/survey.py), it was one of six: that agent printed the full log in the same command that opened the skill, before it had read the rule.
 - **What it did not show.** On a small sample app, agents resumed equally well with and without the record. Its value is a page you can read yourself.
 
 The author read these runs; they were not scored blind. [All results, methods and limits](docs/results.md).

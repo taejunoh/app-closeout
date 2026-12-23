@@ -1464,6 +1464,24 @@ KOREAN = """# 물때 프로젝트 기록
 """
 
 
+NEW = """### Key decisions
+
+**1. We sell a web service instead of a tool people install**
+
+Two or three plain sentences.
+
+Evidence: #12, `HASH`
+
+### Hard problems
+
+**1. The first real check stopped right after sign-in**
+
+Sentences.
+
+Evidence: #30
+"""
+
+
 class ReportTests(Base):
     PATH = "docs/project-report.md"
 
@@ -1630,11 +1648,11 @@ class ReportTests(Base):
 
     def test_long(self):
         warning = [("warning", "REPORT_LONG")]
-        self.assertEqual(self.found(new="가" * 4600 + "\n"), warning)
-        self.assertEqual(self.found(new="```\n" + "a" * 9100 + "\n```\n"), [])
+        self.assertEqual(self.found(new="가" * 6100 + "\n"), warning)
+        self.assertEqual(self.found(new="```\n" + "a" * 12100 + "\n```\n"), [])
         row = "| 2025-10 | First release | Not recorded |\n"
         self.assertEqual(self.found(row, row * 11), warning)
-        for kind, limit in (("Decision", 4), ("Problem", 3)):
+        for kind, limit in (("Decision", 2), ("Problem", 3)):
             item = f"### {kind}: x\n\nEvidence: #1\n\n"
             end = "## Where to look"
             self.assertEqual(self.found(end, item * limit + end), [], kind)
@@ -1643,6 +1661,68 @@ class ReportTests(Base):
                 warning,
                 kind,
             )
+
+    def layout(self, body):
+        old = ENGLISH[ENGLISH.index("### Decision") : ENGLISH.index("## Where")]
+        return self.report(ENGLISH.replace(old, body + "\n"))
+
+    def lines(self, findings):
+        return [(f["level"], f["code"], f["line"]) for f in findings]
+
+    def line_of(self, body, part):
+        start = ENGLISH[: ENGLISH.index("### Decision")].count("\n")
+        return start + body[: body.index(part)].count("\n") + 1
+
+    def test_numbered_items(self):
+        self.assertEqual(self.layout(NEW), [])
+        korean = (
+            "### 중요한 결정\n\n**1. 웹 서비스로 판다**\n\n문장.\n\n"
+            "- **근거：** 기록 없음\n\n"
+            "### 막혔던 문제\n\n#### 1. 로그인 뒤 멈춤\n\n근거: #30\n"
+        )
+        old = KOREAN[KOREAN.index("### 문제") : KOREAN.index("## 찾아보기")]
+        self.assertEqual(self.report(KOREAN.replace(old, korean + "\n")), [])
+
+    def test_numbered_item_without_evidence(self):
+        for old, new in (
+            ("Evidence: #30", ""),
+            ("Evidence: #30", "Evidence:"),
+            ("Evidence: #30", "**Results:** one release\n\nEvidence: #30"),
+            ("Evidence: #30", "```\nEvidence: #30\n```"),
+        ):
+            body = NEW.replace(old, new)
+            line = self.line_of(body, "**1. The first real")
+            self.assertEqual(
+                self.lines(self.layout(body)),
+                [("error", "REPORT_EVIDENCE", line)],
+                new,
+            )
+        # The next item's evidence does not count.
+        body = NEW.replace("Evidence: #12, `HASH`", "**2. Other**\n\nEvidence: #2")
+        line = self.line_of(body, "**1. We sell")
+        self.assertEqual(
+            self.lines(self.layout(body)), [("error", "REPORT_EVIDENCE", line)]
+        )
+
+    def test_empty_item_section(self):
+        body = NEW + "\n### Hard problems\n\nNone.\n"
+        line = self.line_of(body, "### Hard problems\n\nNone")
+        self.assertEqual(
+            self.lines(self.layout(body)), [("error", "REPORT_EVIDENCE", line)]
+        )
+
+    def test_numbered_items_limit_and_fences(self):
+        item = "**2. More**\n\nEvidence: #2\n\n"
+        head = "### Hard problems"
+        three = NEW.replace(head, item * 2 + head)
+        self.assertEqual(self.layout(three), [])
+        four = NEW.replace(head, item * 3 + head)
+        warning = [("warning", "REPORT_LONG", 1)]
+        self.assertEqual(self.lines(self.layout(four)), warning)
+        mixed = three + "\n### Decision: x\n\nEvidence: #1\n"
+        self.assertEqual(self.lines(self.layout(mixed)), warning)
+        fenced = three + "\n```md\n### Hard problems\n\n" + item + "**9. x**\n```\n"
+        self.assertEqual(self.layout(fenced), [])
 
     def test_shared_checks(self):
         self.assertEqual(
