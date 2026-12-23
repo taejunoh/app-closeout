@@ -1,6 +1,6 @@
 # Retired apps
 
-Read this when the app, or one environment of it, is stopped or about to be. The stranger's job changes: know what is still alive, bring the app back, or close it for good without losing data. Put the answers in the Operations file under the headings below, and what is still paid for in Assets.
+For operating documents, read this when the app, or one environment of it, is stopped or about to be. The project record uses only the **Restart** part. The stranger's job changes: know what is still alive, bring the app back, or close it for good without losing data. Put the answers in the Operations file under the headings below, and what is still paid for in Assets.
 
 Keep the existing deploy and rollback steps, with one line above each: "Stopped since DATE. Do not run this to bring the app back; follow Restart first."
 
@@ -56,7 +56,7 @@ Deletion is the owner's to run. Write it in this order, each step with the check
 6. See that the backup and its key are readable without the hosting account, then cancel hosting and paid services.
 7. Delete the last backup and its key only on the date the owner chose, last of all.
 
-Until that restore has a run record, write above the procedure that nothing may be deleted or cancelled: live data, backups, the backup key, or the hosting that holds them. An existing shutdown document that deletes earlier than this is a wrong line. Report it above the table in the Map step of SKILL.md.
+Until that restore has a run record, write above the procedure that nothing may be deleted or cancelled: live data, backups, the backup key, or the hosting that holds them. An existing shutdown document that deletes earlier than this is a wrong line. Report it above the table in the Map step of operations.md.
 
 ## Stopping it for the owner
 
