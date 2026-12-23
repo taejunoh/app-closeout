@@ -23,7 +23,22 @@ gitleaks git --redact=100 --no-banner --no-color --verbose REPO 2>&1 | grep -E '
 
 Without a `commits scanned` line the scan did not run, which is not a clean result.
 
+That scan skips commit messages. Check them before reading any of them:
+
+```sh
+git -C REPO log --all --format=%B | gitleaks stdin --redact=100 --no-banner --no-color --verbose 2>&1 | grep -E '^RuleID:|leaks found'
+```
+
+No `leaks found` line, with or without "no", means it did not run.
+
 - **A file is flagged:** never print it whole. Leave it out of every search and diff with `':!PATH'`, and read it only with the flagged lines removed, such as `sed '7d' PATH`. The scan's line number can come from an old commit, so first get the current one by running the same command on that file with `gitleaks dir` instead of `gitleaks git`. That form prints no `commits scanned` line. For a key that spans lines, remove the whole block. Tell the owner the path and kind, and that the key needs replacing.
+- **A message is flagged:** find which commits hold it. This prints commit IDs only:
+
+  ```sh
+  git -C REPO log --all --format=%H | while read -r c; do git -C REPO log -1 --format=%B "$c" | gitleaks stdin --no-banner --log-level fatal >/dev/null 2>&1 || echo "$c"; done
+  ```
+
+  Never print those messages, and leave them out of every log. Tell the owner the commits and kind, and that the key needs replacing.
 - **The scan did not run:** say so before reading, and ask whether any file holds a hardcoded password or key. Leave out the files they name. Wait for the answer.
 - **You meet a value anyway:** a scan can miss one. Do not repeat it. Report the path and kind.
 
