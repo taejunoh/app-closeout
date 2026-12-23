@@ -2,7 +2,7 @@
 """Survey a repository without printing text that did not pass a secret scan.
 
 survey.py REPO [--no-gh]          what is unsaved, the history, pull requests, issues
-survey.py REPO --show ITEM ...    commit:HASH diff:HASH file:PATH worktree stash:N pr:N issue:N
+survey.py REPO --show ITEM ...    commit:HASH diff:HASH file:PATH untracked:PATH worktree stash:N pr:N issue:N
 """
 import argparse
 from collections import Counter
@@ -26,6 +26,8 @@ FIRST_PARENT_LIMIT = 400  # subjects listed in full
 DIFF_LIMIT = 400  # lines
 LIST_LIMIT = 100  # other lists
 FILE_BYTES = 2_000_000
+UNTRACKED_BYTES = 200_000
+UNTRACKED_TYPES = (".md", ".markdown", ".txt", ".rst", ".adoc")
 DIFF_BYTES = 30_000_000
 BATCH_CHARS = 20_000_000  # per gitleaks process
 INSIDERS = ("OWNER", "MEMBER", "COLLABORATOR")
@@ -128,7 +130,7 @@ ITEM = re.compile(
     r"(?P<hash_kind>commit|diff):(?P<hash>[0-9a-fA-F]{4,64})"
     r"|(?P<number_kind>pr|issue):(?P<number>[1-9][0-9]{0,8})"
     r"|(?P<stash>stash):(?P<index>[0-9]{1,4})"
-    r"|(?P<file>file):(?P<path>[^\0]+)"
+    r"|(?P<file>file|untracked):(?P<path>[^\0]+)"
     r"|(?P<worktree>worktree)",
     re.DOTALL,
 )
@@ -288,13 +290,23 @@ def open_repo(path: Path) -> Path:
     return root
 
 
-def tracked_files(root: Path) -> dict[str, str]:
-    """Normalized path to the path as Git has it on disk."""
-    out = git_bytes(root, "ls-files", "-z")
+def list_files(root: Path, *options: str) -> dict[str, str]:
+    """Normalized path to the path as Git has it on disk; tracked files."""
+    out = git_bytes(root, "ls-files", "-z", *options)
     if out is None:
         raise CannotRun("git ls-files failed")
     names = [os.fsdecode(part) for part in out.split(b"\0") if part]
     return {nfc(name): name for name in names}
+
+
+def untracked_documents(root: Path) -> dict[str, str]:
+    """As list_files, for new documents that no ignore rule covers."""
+    found = list_files(root, "--others", "--exclude-standard")
+    return {
+        key: name
+        for key, name in found.items()
+        if name.lower().endswith(UNTRACKED_TYPES) and not private_file(name)
+    }
 
 
 def read_commits(root: Path, *revisions: str) -> list[Commit]:
@@ -794,6 +806,8 @@ class Survey:
         print(f"Uncommitted: {len(self.status) or 'none'}")
         for line in limited([f"{code} {say(path)}" for code, path in self.status]):
             print(f"  {line}")
+        if untracked_documents(root):
+            print("  Untracked documents can be read with --show untracked:PATH")
         if self.filters:
             print(f"  {self.filters} filters set in this repository were not run; files they convert may show as changed")
         print(f"Other worktrees: {len(self.worktrees) or 'none'}")
@@ -1028,7 +1042,7 @@ class Viewer:
         return "\n".join(parts)
 
     def file(self, name: str) -> str:
-        tracked = tracked_files(self.root)
+        tracked = list_files(self.root)
         path = tracked.get(nfc(name))
         if path is None:
             raise Refused("not a tracked file; give its path from the top of the repository")
@@ -1043,10 +1057,30 @@ class Viewer:
             raise Refused("a key or env file")
         if nfc(real) not in tracked:
             raise Refused("not a tracked file in the working tree")
+        return self.contents(file, FILE_BYTES)
+
+    def untracked(self, name: str) -> str:
+        self.need_gitleaks()
+        if private_file(name):
+            raise Refused("a key or env file")
+        path = untracked_documents(self.root).get(nfc(name))
+        if path is None:
+            raise Refused(f"not an untracked document ({' '.join(UNTRACKED_TYPES)}) that Git lists")
+        file = self.root / path
+        try:
+            linked = file.resolve() != file
+        except (OSError, RuntimeError):
+            raise Refused("the file could not be read") from None
+        if linked:
+            raise Refused("a link")
+        return self.contents(file, UNTRACKED_BYTES)
+
+    def contents(self, file: Path, limit: int) -> str:
+        """The text of a file that may be shown, without the flagged lines."""
         try:
             if not file.is_file():
                 raise Refused("missing from the working tree, or not a regular file")
-            if file.stat().st_size > FILE_BYTES:
+            if file.stat().st_size > limit:
                 raise Refused("too large to show")
             data = file.read_bytes()
         except OSError:
@@ -1088,6 +1122,8 @@ class Viewer:
             return self.github(match["number_kind"], match["number"])
         if match["stash"]:
             return self.stash(match["index"])
+        if match["file"] == "untracked":
+            return self.untracked(match["path"])
         if match["file"]:
             return self.file(match["path"])
         return self.worktree()

@@ -104,7 +104,7 @@ Go in this order. Read bodies only for candidates, never the whole log. At a lim
 
 The survey script lists the candidates: unsaved work, tags, subjects, commits that give a reason, reverts, pull requests and issues. Read the chosen ones with `--show`.
 
-- **Uncommitted changes and stashes:** `--show worktree stash:0`. List untracked files by name only.
+- **Uncommitted changes and stashes:** `--show worktree stash:0`. List untracked files by name only, except a document whose name says it holds the current state, such as a shutdown plan, a handoff or a status note: read it with `--show untracked:PATH`. It is often newer than anything committed.
 - **Shallow clone:** say where the record begins.
 - **Pull requests:** choose merged ones that explain a decision or a problem. The script withholds outside authors. If `gh` failed, continue from Git and say so.
 
@@ -142,6 +142,7 @@ Suggest no new features. If a key was exposed, do not write that here; write "Sc
 - Operating documents with restart steps exist: link them and repeat nothing.
 - None exist, and the app has a server, schedule or stored data: read everything that runs at startup or on a schedule, then write a short order from the **Restart** part of [retired.md](retired.md). Mark it as never run. Leave closing and deletion steps out.
 - No server and no stored data: "Not needed".
+- The app or its next step needs another project or service: say whether that one is running, from its own record or the owner, with the date. Otherwise "Not checked".
 - Under **Careful**, name jobs that delete or send at startup, and whether a push deploys.
 
 ## History
@@ -152,6 +153,7 @@ Suggest no new features. If a key was exposed, do not write that here; write "Sc
 - **Reasons in commit messages** are often written by agents. Compare each with its diff. When they disagree, describe the diff and drop the reason. Mark a reason written down later as such.
 - **Cause:** write it only when the record states it and the diff fits, a test shows it, or the owner said so. Otherwise give the order of events only.
 - **Fixed** needs a test, a run record or the owner.
+- **Still open:** before listing a problem, look for a later pull request, run or document that solved or changed it. Give the date of the newest one.
 - At most two important choices may stay with "Why: Not recorded"; leave out the rest.
 
 ## Privacy
