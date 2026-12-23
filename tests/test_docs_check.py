@@ -150,10 +150,10 @@ class Base(unittest.TestCase):
     def repo(self, name, origin, files):
         return make_repo(self.tmp / name, origin, files)
 
-    def load(self, root, *, home=False):
-        key = (str(root), home)
+    def load(self, root, *, home=False, local=False):
+        key = (str(root), home, local)
         if key not in self.cache:
-            self.cache[key] = LOAD_REPO(root, home=home)
+            self.cache[key] = LOAD_REPO(root, home=home, local=local)
         return self.cache[key]
 
     def run_cli(self, *args):
@@ -1570,6 +1570,36 @@ class ReportTests(Base):
         self.assertEqual(
             self.found(line, wrong, repos=repos), [("error", "RESUME_BASE")]
         )
+
+    def test_repository_without_github_origin(self):
+        other = self.repo("notes-api", None, {"a": "1\n"})
+        head = self.commit(other)
+        line = "- Base commit: `HASH`"
+        named = f"{line}\n- Base commit (notes-api): `{head}`\n- See `{head}`"
+        self.assertEqual(self.found(line, named, repos=[other]), [])
+        wrong = f"{line}\n- Base commit (notes-api): `0000000`"
+        self.assertEqual(
+            self.found(line, wrong, repos=[other]), [("error", "RESUME_BASE")]
+        )
+        # Only a project record may name one.
+        self.cannot_run("--home", self.web, "--repo", other)
+
+    def test_unknown_hash_with_a_repository_not_given(self):
+        line = "- Base commit: `HASH`"
+        named = f"{line}\n- Base commit (other): `abc1234`\n- See `abc1235`"
+        self.assertEqual(
+            self.found(line, named),
+            [("warning", "RESUME_BASE"), ("warning", "REF_UNKNOWN")],
+        )
+
+    def test_no_program_of_a_repository_runs(self):
+        mark = self.tmp / "ran"
+        script = self.tmp / "monitor.sh"
+        script.write_text(f"#!/bin/sh\necho ran >> '{mark}'\n")
+        script.chmod(0o755)
+        self.git(self.web, "config", "core.fsmonitor", str(script))
+        self.assertEqual(self.found(), [])
+        self.assertFalse(mark.exists())
 
     def test_shallow_clone(self):
         old = self.head

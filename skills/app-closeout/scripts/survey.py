@@ -87,24 +87,25 @@ TOKENS = (
     ("token-prefix", re.compile(
         r"gh[pousr]_[0-9A-Za-z]{30,}|github_pat_\w{40,}|glpat-[\w-]{20,}"
         r"|(?<![0-9A-Za-z])(?:sk|rk|pk)_live_[0-9A-Za-z]{16,}"
-        r"|(?<![0-9A-Za-z])sk-(?=[\w-]*\d)[\w-]{24,}|xox[abeoprs]-[0-9A-Za-z-]{16,}"
+        r"|(?<![0-9A-Za-z])sk-(?=[\w-]{0,200}\d)[\w-]{24,}|xox[abeoprs]-[0-9A-Za-z-]{16,}"
         r"|AIza[\w-]{35}|npm_[0-9A-Za-z]{36}|pypi-[\w-]{50,}|whsec_[0-9A-Za-z+/]{24,}"
         r"|(?<![0-9A-Za-z])SG\.[\w-]{16,}\.[\w-]{16,}|(?<![0-9A-Za-z])hf_[A-Za-z]{30,}"
         r"|(?<![0-9A-Za-z])ya29\.[\w-]{20,}|dop_v1_[0-9a-f]{64}"
-        r"|eyJ[\w-]{10,}\.eyJ[\w-]{10,}\.[\w-]{10,}"
+        r"|(?<![\w-])eyJ[\w-]{10,}\.eyJ[\w-]{10,}\.[\w-]{10,}"
     )),
     ("aws-key", re.compile(r"(?<![0-9A-Z])A(?:KIA|SIA|BIA|CCA)(?![0-9A-Z]*EXAMPLE)[0-9A-Z]{16}")),
 )
 KEY_START = re.compile(r"-----BEGIN[ A-Z0-9_-]{0,100}PRIVATE KEY(?: BLOCK)?-----")
 KEY_END = re.compile(r"-----END[ A-Z0-9_-]{0,100}PRIVATE KEY(?: BLOCK)?-----")
-KEY_BODY = re.compile(r"[-+ \t\"']*[0-9A-Za-z+/=]{16,}[\s\"'\\n,+]*")
+KEY_BODY = re.compile(r"[0-9A-Za-z+/=]+")
 # Checked only when there is no Gitleaks.
 ASSIGNMENT = re.compile(
-    r"""(?i)(?:password|passwd|secret|token|api[_-]?key)[\w-]*["'`]?\s*(?::=|=>|[:=])\s*["'`]?"""
+    r"""(?i)(?:password|passwd|secret|token|api[_-]?key)[\w-]{0,60}["'`]?\s{0,40}(?::=|=>|[:=])\s{0,40}["'`]?"""
     r"""(?!(?:process\.env|import\.meta\.env|os\.environ|os\.getenv|getenv|env[.(\[]|ENV\[|Deno\.env"""
     r"""|System\.getenv|secrets\.|\$|<|\{\{))[^\s"'`,;]{12,}"""
 )
-URL_PASSWORD = re.compile(r"[a-z][a-z0-9+.-]*://[^\s/:@]*:[^\s/@$<{]{3,}@", re.IGNORECASE)
+URL_PASSWORD = re.compile(r"://[^\s/:@]{0,200}:[^\s/@$<{]{3,300}@")
+HUNK = re.compile(r"@@ -\d+(?:,\d+)? \+\d+(?:,\d+)? @@")
 
 REASON = re.compile(
     r"\b(?:because|instead\s+of|rather\s+than|root\s+cause|caused\s+by)\b|대신|때문|원인",
@@ -173,7 +174,7 @@ def private_file(path: str) -> bool:
 
 # Git
 
-def child_env() -> dict[str, str]:
+def child_env(extra: tuple[tuple[str, str], ...] = ()) -> dict[str, str]:
     """No repository or user setting may run a program or change the format."""
     keep = ("GIT_CONFIG_GLOBAL", "GIT_CONFIG_SYSTEM", "GIT_CONFIG_NOSYSTEM", "GIT_CEILING_DIRECTORIES")
     env = {
@@ -184,15 +185,19 @@ def child_env() -> dict[str, str]:
     }
     env.update(
         GIT_OPTIONAL_LOCKS="0", GIT_TERMINAL_PROMPT="0", GIT_NO_LAZY_FETCH="1",
-        GIT_NO_REPLACE_OBJECTS="1", GIT_PAGER="cat", PAGER="cat", LC_ALL="C",
+        GIT_NO_REPLACE_OBJECTS="1", GIT_ALLOW_PROTOCOL="none", GIT_PAGER="cat", PAGER="cat", LC_ALL="C",
     )
     settings = (
         ("core.hooksPath", os.devnull), ("core.fsmonitor", "false"),
         ("core.quotePath", "false"), ("core.pager", "cat"), ("color.ui", "false"),
         ("log.showSignature", "false"), ("log.mailmap", "false"),
+        ("log.showRoot", "true"), ("log.decorate", "false"), ("log.date", "default"),
+        ("log.abbrevCommit", "false"), ("format.pretty", "medium"),
+        ("core.bigFileThreshold", "512m"), ("diff.relative", "false"),
         ("i18n.logOutputEncoding", "UTF-8"), ("diff.noprefix", "false"),
-        ("diff.mnemonicPrefix", "false"), ("diff.submodule", "short"),
-        ("diff.orderFile", os.devnull),
+        ("diff.mnemonicPrefix", "false"), ("diff.srcPrefix", "a/"),
+        ("diff.dstPrefix", "b/"), ("diff.submodule", "short"),
+        ("diff.orderFile", os.devnull), *extra,
     )
     env["GIT_CONFIG_COUNT"] = str(len(settings))
     for number, (key, value) in enumerate(settings):
@@ -201,12 +206,12 @@ def child_env() -> dict[str, str]:
     return env
 
 
-def git_bytes(root: Path, *args: str) -> bytes | None:
+def git_bytes(root: Path, *args: str, extra: tuple[tuple[str, str], ...] = ()) -> bytes | None:
     """The output of a git command, or None if it failed."""
     try:
         done = subprocess.run(
             ["git", "--no-pager", "-C", str(root), *args],
-            stdin=subprocess.DEVNULL, capture_output=True, env=child_env(), timeout=120,
+            stdin=subprocess.DEVNULL, capture_output=True, env=child_env(extra), timeout=120,
         )
     except (OSError, subprocess.SubprocessError):
         return None
@@ -224,8 +229,51 @@ def git(root: Path, *args: str) -> str:
     return decode(out)
 
 
+def filter_settings(root: Path) -> tuple[tuple[str, str], ...]:
+    """Settings that keep the filters of the repository from running.
+
+    A filter of the user, such as Git LFS, keeps the user's own commands."""
+    out = git_bytes(root, "config", "--show-scope", "--list", "-z")
+    if out is None:
+        raise CannotRun("git could not list the settings (it needs version 2.26)")
+    parts = os.fsdecode(out).split("\0")
+    own: dict[tuple[str, str], str] = {}
+    planted = set()
+    for scope, entry in zip(parts[::2], parts[1::2]):
+        key, _, value = entry.partition("\n")
+        if not key.lower().startswith("filter.") or key.count(".") < 2:
+            continue
+        name, variable = key[len("filter.") :].rsplit(".", 1)
+        if scope in ("system", "global"):
+            own[name, variable.lower()] = value
+        else:
+            planted.add((name, variable.lower()))
+    return tuple(
+        (f"filter.{name}.{variable}", own.get((name, variable), "false" if variable == "required" else ""))
+        for name, variable in sorted(planted)
+        if variable in ("clean", "smudge", "process", "required")
+    )
+
+
 def split_nul(text: str) -> list[str]:
     return [part for part in text.split("\0") if part]
+
+
+def read_status(root: Path) -> list[tuple[str, str]]:
+    """Code and path of each changed or untracked file."""
+    out = git_bytes(
+        root, "status", "--porcelain=v1", "-z", "--untracked-files=normal",
+        "--no-renames", "--ignore-submodules=dirty", extra=filter_settings(root),
+    )
+    if out is None:
+        raise CannotRun("git status failed or took too long")
+    parts = iter(split_nul(decode(out)))
+    rows = []
+    for part in parts:
+        rows.append((part[:2], part[3:]))
+        if "R" in part[:2] or "C" in part[:2]:
+            next(parts, None)  # the old name
+    return rows
 
 
 def open_repo(path: Path) -> Path:
@@ -271,6 +319,36 @@ def first_paragraph(message: str) -> tuple[int, int, str]:
 
 # Scanning
 
+def key_body(line: str, width: int = 16) -> bool:
+    """Whether a line, as it is in a file, string or diff, looks like a key."""
+    core = line.strip(" \t\r\"'`,;+-").removesuffix("\\n").removesuffix("\\")
+    return len(core) >= width and bool(KEY_BODY.fullmatch(core))
+
+
+def part_of_key(hunk: list[str]) -> bool:
+    """Whether a hunk may show some lines of a longer private key."""
+    run = 0
+    for line in hunk:
+        if KEY_START.search(line) or KEY_END.search(line):
+            return True
+        run = run + 1 if key_body(line, 32) else 0
+        if run == 2:
+            return True
+    return False
+
+
+def header_paths(block: list[str]) -> list[str]:
+    """The paths in the header of a file in a diff, without their labels."""
+    paths = []
+    for line in block:
+        for label in ("--- ", "+++ ", "rename from ", "rename to ", "copy from ", "copy to "):
+            if line.startswith(label):
+                paths.append(line[len(label) :].rstrip("\t").strip('"'))
+        if line.startswith("diff --"):
+            paths.append(line.rstrip("\t").rstrip('"'))
+    return [path[2:] if path.startswith(("a/", "b/")) else path for path in paths]
+
+
 def simple_hits(text: str, assignments: bool) -> list[Hit]:
     hits, lines, skip = [], text.split("\n"), 0
     for number, line in enumerate(lines, 1):
@@ -291,10 +369,15 @@ def simple_hits(text: str, assignments: bool) -> list[Hit]:
                 if closing is not None:
                     end = closing + 1
                 else:  # cut off: take what looks like the rest of the key
-                    while end < len(lines) and KEY_BODY.fullmatch(lines[end]):
+                    while end < len(lines) and key_body(lines[end]):
                         end += 1
             skip = end
             hits.append((number, end, "private-key"))
+        elif number > skip and KEY_END.search(line):  # the start is missing
+            first = number
+            while first > 1 and key_body(lines[first - 2]):
+                first -= 1
+            hits.append((first, number, "private-key"))
     return hits
 
 
@@ -531,8 +614,8 @@ def file_history(root: Path, tool: str, merges: set[str]):
     env = child_env()
     env["GIT_DIR"] = os.fsdecode(folder.rstrip(b"\r\n"))
     options = (
-        "--full-history --all --diff-filter=tuxdb --diff-merges=first-parent"
-        " --no-ext-diff --no-textconv --no-color"
+        "--full-history --all --diff-filter=uxdb --diff-merges=first-parent --text"
+        " --src-prefix=a/ --dst-prefix=b/ --no-notes --no-ext-diff --no-textconv --no-color"
     )
     report = run_gitleaks(tool, ["git", ".", f"--log-opts={options}"], env)
     if report is None:
@@ -559,19 +642,25 @@ class Survey:
         self.tags = self.read_tags()
         self.branches = self.read_branches()
         self.stashes = self.read_stashes()
-        self.status = self.read_status()
+        self.worktrees = self.read_worktrees()
+        self.filters = len({key.rsplit(".", 1)[0] for key, _ in filter_settings(root)})
+        self.status = read_status(root)
 
-    def read_tags(self) -> list[tuple[str, str, str]]:
-        """Name, date and the message of an annotated tag."""
+    def read_tags(self) -> list[tuple[str, str, str, str]]:
+        """Name, date, the message of an annotated tag, and the commit."""
         text = git(
             self.root, "for-each-ref", "--sort=creatordate",
-            "--format=%(refname:strip=2)%00%(creatordate:short)%00%(objecttype)%00%(contents)%00",
+            "--format=%(refname:strip=2)%00%(creatordate:short)%00%(objecttype)%00%(contents)%00"
+            "%(objectname) %(*objectname)%00",
             "refs/tags",
         )
         parts = text.split("\0")
         return [
-            (parts[i].lstrip("\n"), parts[i + 1], parts[i + 3] if parts[i + 2] == "tag" else "")
-            for i in range(0, len(parts) - 3, 4)
+            (
+                parts[i].lstrip("\n"), parts[i + 1],
+                parts[i + 3] if parts[i + 2] == "tag" else "", parts[i + 4].split()[-1],
+            )
+            for i in range(0, len(parts) - 4, 5)
         ]
 
     def read_branches(self) -> list[tuple[str, str, str]]:
@@ -591,16 +680,31 @@ class Survey:
         rows = [record.split("\x1f", 1) for record in split_nul(text)]
         return [(date[:10], message) for date, message in rows]
 
-    def read_status(self) -> list[tuple[str, str]]:
-        parts = iter(split_nul(git(
-            self.root, "status", "--porcelain=v1", "-z", "--untracked-files=normal", "--no-renames"
-        )))
+    def read_worktrees(self) -> list[tuple[Path, str, str, bool]]:
+        """Folder, commit, branch and whether it can be read, of the others."""
+        text = git(self.root, "worktree", "list", "--porcelain")
         rows = []
-        for part in parts:
-            rows.append((part[:2], part[3:]))
-            if "R" in part[:2] or "C" in part[:2]:
-                next(parts, None)  # the old name
+        for record in text.split("\n\n"):
+            entry = dict((line.split(" ", 1) + [""])[:2] for line in record.split("\n") if line)
+            if "worktree" not in entry or "bare" in entry:
+                continue
+            folder = Path(entry["worktree"])
+            if os.path.realpath(folder) != str(self.root):
+                rows.append((folder, entry.get("HEAD", ""), entry.get("branch", ""), "prunable" not in entry))
         return rows
+
+    def worktree_changes(self, folder: Path) -> str:
+        """How many files changed in another worktree of this repository."""
+        def common(path):
+            out = git_bytes(path, "rev-parse", "--path-format=absolute", "--git-common-dir")
+            return out and os.path.realpath(os.fsdecode(out.rstrip(b"\r\n")))
+
+        try:
+            if folder.is_dir() and common(folder) and common(folder) == common(self.root):
+                return f"{len(read_status(folder)) or 'no'} uncommitted"
+        except (CannotRun, OSError):
+            pass
+        return "not checked"
 
     def subject(self, commit: Commit) -> str:
         first, last, text = first_paragraph(commit.message)
@@ -615,8 +719,9 @@ class Survey:
         return f"{commit.id[: self.short]} {commit.date} {self.subject(commit)}"
 
     def scan_local(self) -> None:
-        texts = [name for name, _, _ in self.tags] + [message for _, _, message in self.tags]
+        texts = [tag[0] for tag in self.tags] + [tag[2] for tag in self.tags]
         texts += [name.split("/", 2)[2] for name, _, _ in self.branches]
+        texts += [os.path.relpath(folder, self.root) for folder, _, _, _ in self.worktrees]
         texts += [message for _, message in self.stashes] + [path for _, path in self.status]
         for commit in self.commits.values():
             texts += [commit.message, first_paragraph(commit.message)[2]]
@@ -641,7 +746,7 @@ class Survey:
         ]
         flagged += [
             f"{rule_names(hits)} tag {self.scanner.say(name)}"
-            for name, _, message in self.tags
+            for name, _, message, _ in self.tags
             if (hits := self.scanner.hits(message))
         ]
         note = f"{len(flagged)} flagged" if flagged else "nothing flagged"
@@ -689,23 +794,39 @@ class Survey:
         print(f"Uncommitted: {len(self.status) or 'none'}")
         for line in limited([f"{code} {say(path)}" for code, path in self.status]):
             print(f"  {line}")
+        if self.filters:
+            print(f"  {self.filters} filters set in this repository were not run; files they convert may show as changed")
+        print(f"Other worktrees: {len(self.worktrees) or 'none'}")
+        for folder, commit, branch, readable in self.worktrees:
+            place = f"branch {say(branch.split('/', 2)[2])}" if branch.count("/") > 1 else "detached HEAD"
+            changes = self.worktree_changes(folder) if readable else "not checked"
+            print(f"  {say(os.path.relpath(folder, root))}: {place} at {commit[: self.short]}, {changes}")
         print(f"Stashes: {len(self.stashes) or 'none'}")
         for line in limited([
             f"stash:{n} {date} {say(message)}" for n, (date, message) in enumerate(self.stashes)
         ]):
             print(f"  {line}")
         local = [b for b in self.branches if b[0].startswith("refs/heads/")]
-        alone = git(root, "rev-list", "--branches", "HEAD", "--not", "--remotes", "--").split()
+        heads = [commit for _, commit, _, _ in self.worktrees if commit in self.commits]
+        alone = git(
+            root, "rev-list", "--branches", "--tags", "HEAD", *heads, "--not", "--remotes", "--"
+        ).split()
+        only = set(alone)
         if not git(root, "remote").strip():
             print(f"Not on a remote: there is no remote, so all {len(alone)} commits are only here")
         elif not any(b[0].startswith("refs/remotes/") for b in self.branches):
             print(f"Not on a remote: nothing was pushed or fetched, so {len(alone)} commits may be only here")
         else:
-            print(f"Not on a remote, as of the last fetch: {len(alone) or 'no'} commits")
-            for name, _, _ in local:
+            print(f"Not on a remote branch, as of the last fetch: {len(alone) or 'no'} commits")
+            for name, commit, _ in local:
+                if commit not in only:
+                    continue
                 count = git(root, "rev-list", "--count", name, "--not", "--remotes", "--").strip()
-                if count != "0":
-                    print(f"  branch {say(name.split('/', 2)[2])}: {count}")
+                print(f"  branch {say(name.split('/', 2)[2])}: {count}")
+            for line in limited([f"tag {say(tag[0])}" for tag in self.tags if tag[3] in only]):
+                print(f"  {line} (the tag itself may be on the remote)")
+            if git_bytes(root, "symbolic-ref", "-q", "HEAD") is None and self.head[0] in only:
+                print("  detached HEAD")
             for line in limited([self.line(self.commits[c]) for c in alone if c in self.commits], 20):
                 print(f"  {line}")
         head = set(self.head)
@@ -730,7 +851,7 @@ class Survey:
         print(f"Commits: {len(self.head)} on HEAD, {len(self.commits)} on all refs")
         print(f"Author dates: {dates[0]} to {dates[-1]}")
         print(f"Tags: {len(self.tags) or 'none'}")
-        for line in limited([f"{self.scanner.say(name)} {date}" for name, date, _ in self.tags]):
+        for line in limited([f"{self.scanner.say(name)} {date}" for name, date, _, _ in self.tags]):
             print(f"  {line}")
         outside = [f":(exclude,icase){pattern}" for pattern in DOCUMENTS]
         last = git(self.root, "log", "-1", "--format=%H", "HEAD", "--", ".", *outside).strip()
@@ -766,10 +887,12 @@ class Survey:
             if kind == "issues":
                 items = [item for item in items if "pull_request" not in item]
             items = [i for i in items if type(i.get("number")) is int]
-            self.scanner.scan(text_of(item, "title") for item in items)
+            inside = [item for item in items if association(item) in INSIDERS]
+            self.scanner.scan(text_of(item, "title") for item in inside)
             print(f"\n{title}\n{len(items) or 'none'}" + (" in the first 200 results; more exist" if more else ""))
             for item in items:
-                name = self.scanner.say(text_of(item, "title"))
+                known = association(item) in INSIDERS
+                name = self.scanner.say(text_of(item, "title")) if known else "[outside author]"
                 print(f"  #{item['number']} {item_state(item)} {association(item)} {name}")
             if problem:
                 print(f"  the second page was not read: {problem}")
@@ -806,8 +929,8 @@ class Viewer:
         hits = self.scanned(text)
         return f"[withheld: possible secret, {rule_names(hits)}]" if hits else clean(text)
 
-    def output(self, *args: str) -> str:
-        data = git_bytes(self.root, *args)
+    def output(self, *args: str, extra: tuple[tuple[str, str], ...] = ()) -> str:
+        data = git_bytes(self.root, *args, extra=extra)
         if data is None:
             raise Refused("git could not read it")
         if len(data) > DIFF_BYTES:
@@ -823,7 +946,8 @@ class Viewer:
     def patch(self, commit: str) -> str:
         return self.output(
             "show", "--format=", "--patch", "--no-ext-diff", "--no-textconv",
-            "--no-color", "--diff-merges=first-parent", commit, "--",
+            "--no-color", "--src-prefix=a/", "--dst-prefix=b/",
+            "--diff-merges=first-parent", commit, "--",
         )
 
     def commit(self, name: str) -> str:
@@ -841,19 +965,14 @@ class Viewer:
         hits = self.scanned(text)
         lines = text.replace("\r\n", "\n").rstrip("\n").split("\n")
         starts = [
-            i for i, line in enumerate(lines) if i == 0 or line.startswith(("diff --git ", "@@ "))
+            i for i, line in enumerate(lines) if i == 0 or line.startswith(("diff --", "@@"))
         ]
         shown, skip_file = [], False
         for start, end in zip(starts, [*starts[1:], len(lines)]):
             block = lines[start:end]
             rules = [hit for hit in hits if hit[0] <= end and hit[1] > start]
-            if not block[0].startswith("@@ "):
-                names = [
-                    line.rstrip("\t").rstrip('"')
-                    for line in block
-                    if line.startswith(("diff --git ", "--- ", "+++ ", "rename ", "copy "))
-                ]
-                private = any(private_file(name) for name in names)
+            if not block[0].startswith("@@"):
+                private = any(private_file(path) for path in header_paths(block))
                 skip_file = private or bool(rules)
                 if rules:
                     shown.append(f"[file withheld: possible secret, {rule_names(rules)}]")
@@ -861,12 +980,18 @@ class Viewer:
                 shown += block
                 if private:
                     shown.append("[withheld: key or env file]")
-            elif skip_file:
                 continue
-            elif rules:
-                shown.append(f"@@ [withheld: possible secret, {rule_names(rules)}]")
+            if skip_file:
+                continue
+            # Git repeats a nearby line after the numbers, cut at 80 bytes.
+            numbers = HUNK.match(block[0])
+            shown.append(numbers[0] if numbers else "@@")
+            if rules:
+                shown.append(f"[withheld: possible secret, {rule_names(rules)}]")
+            elif part_of_key(block[1:]):
+                shown.append("[withheld: possible secret, private-key]")
             else:
-                shown += block
+                shown += block[1:]
         if len(shown) > DIFF_LIMIT:
             shown = [*shown[:DIFF_LIMIT], f"[cut: {len(shown) - DIFF_LIMIT} more lines]"]
         return clean("\n".join(shown))
@@ -877,7 +1002,11 @@ class Viewer:
         return self.diff(text) if text.strip() else "no changes to files"
 
     def worktree(self) -> str:
-        text = self.output("diff", "--no-ext-diff", "--no-textconv", "--no-color", "HEAD", "--")
+        text = self.output(
+            "diff", "--no-ext-diff", "--no-textconv", "--no-color", "--src-prefix=a/",
+            "--dst-prefix=b/", "--ignore-submodules=dirty", "HEAD", "--",
+            extra=filter_settings(self.root),
+        )
         return self.diff(text) if text.strip() else "no changes to tracked files"
 
     def stash(self, index: str) -> str:

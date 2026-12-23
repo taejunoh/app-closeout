@@ -10,6 +10,7 @@ import string
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from unittest import mock
 
@@ -184,13 +185,13 @@ class PlantedTests(Base):
         shown = self.show("file:code.js")
         self.assertIn("line 4\n[withheld: possible secret, github-pat]\nline 6", shown)
         diff = self.show(f"diff:{bad}")
-        self.assertIn("@@ [withheld: possible secret, github-pat]", diff)
+        self.assertIn("@@ -2,7 +2,7 @@\n[withheld: possible secret, github-pat]\n", diff)
         self.assertIn("+changed", diff)
         self.assertIn("+fine", diff)
         lines[4] = "clean"
         (self.repo / "code.js").write_text("\n".join(lines) + "\n")
         self.assertIn("now in working tree: code.js: no flagged lines", self.survey())
-        self.assertIn("@@ [withheld", self.show("worktree"))
+        self.assertIn("@@\n[withheld", self.show("worktree"))
         git(self.repo, "checkout", "-q", "HEAD", "code.js")
         (self.repo / "other.js").write_text("newer\n")
         self.assertIn("+newer", self.show("worktree"))
@@ -267,6 +268,80 @@ class PlantedTests(Base):
         git(self.repo, "merge", "-q", "--no-ff", "-m", "Merge side", "side")
         self.assertEqual(self.survey().count("github-pat b:1"), 1)
 
+    def test_part_of_a_key_in_a_hunk(self):
+        # Lines of 64, far enough apart that a hunk holds no BEGIN or no END.
+        key = [secrets.token_urlsafe(48).replace("-", "+").replace("_", "/") for _ in range(30)]
+        name = "PRIVATE " + "KEY-----"
+        old = ["one", f"-----BEGIN {name}", *key, f"-----END {name}", "two", "three", "four"]
+        commit(self.repo, "Start", notes="\n".join(old) + "\n")
+        for at, new in ((33, "after the end"), (16, key[3]), (0, "before the start")):
+            with self.subTest(at):
+                lines = [*old]
+                lines[at] = new
+                (self.repo / "notes").write_text("\n".join(lines) + "\n")
+                worktree = self.show("worktree")
+                git(self.repo, "commit", "-q", "-a", "-m", "Edit")
+                sha = git(self.repo, "rev-parse", "HEAD")
+                git(self.repo, "revert", "--no-commit", sha)
+                git(self.repo, "stash", "push", "-q", "-m", "x")
+                for shown in (worktree, self.show(f"diff:{sha}", "stash:0")):
+                    self.assertIn("[withheld: possible secret, private-key]", shown)
+                    for line in key:
+                        self.assertNotIn(line, shown)
+                git(self.repo, "reset", "-q", "--hard", "HEAD~1")
+        self.assertEqual(survey.simple_hits("a\n" + "\n".join(old[20:]), False), [(2, 14, "private-key")])
+
+    def test_hunk_header_has_only_numbers(self):
+        words = f"def {TOKEN}():"
+        lines = [words[:20], *(f"  {n}" for n in range(20))]
+        commit(self.repo, "Start", a="\n".join(lines) + "\n")
+        lines[15] = "  changed"
+        (self.repo / "a").write_text("\n".join(lines) + "\n")
+        shown = self.show("worktree")
+        self.assertIn("\n@@ -13,7 +13,7 @@\n", shown)
+        self.assertNotIn(words[:20], shown)
+
+    def test_settings_do_not_hide_history(self):
+        commit(self.repo, "First", a=f"{TOKEN}\n", b="x\n")
+        commit(self.repo, "Second", __gitattributes="* -diff\n")
+        plans = {
+            "root": {"log.showRoot": "false"},
+            "size": {"core.bigFileThreshold": "1"},
+            "tree": {"attr.tree": "HEAD"},
+            "format": {"format.pretty": "oneline", "log.decorate": "full", "log.abbrevCommit": "true",
+                       "diff.noprefix": "true", "diff.relative": "true"},
+            "attributes": {},
+        }
+        for name, settings in plans.items():
+            with self.subTest(name):
+                for key, value in settings.items():
+                    git(self.repo, "config", key, value)
+                if name == "attributes":
+                    (self.repo / ".git/info").mkdir(exist_ok=True)
+                    (self.repo / ".git/info/attributes").write_text("* -diff\n")
+                self.assertIn("github-pat a:1 (commit", self.survey())
+                for key in settings:
+                    git(self.repo, "config", "--unset", key)
+
+    def test_prefix_settings_do_not_hide_key_files(self):
+        words = {"__env": "NAME=plainvalue\n", "id_rsa": "plainvalue\n"}
+        commit(self.repo, "Start", ok="1\n", **words)
+        for name in (".env", "id_rsa"):
+            git(self.repo, "mv", name, name + ".x" if name == "id_rsa" else ".env.local")
+        for name in ("id_rsa.x", ".env.local"):
+            with (self.repo / name).open("a") as file:
+                file.write("more\n")
+        for settings in ({"diff.noprefix": "true"}, {"diff.mnemonicPrefix": "true"},
+                         {"diff.srcPrefix": "x", "diff.dstPrefix": "y"}):
+            for key, value in settings.items():
+                git(self.repo, "config", key, value)
+            shown = self.show("worktree")
+            self.assertNotIn("plainvalue", shown)
+            self.assertEqual(shown.count("[withheld: key or env file]"), 2)
+            for key in settings:
+                git(self.repo, "config", "--unset", key)
+        self.assertEqual(survey.header_paths(["rename from id_rsa", '+++ "b/x y"']), ["id_rsa", "x y"])
+
     def test_unusual_paths(self):
         commit(self.repo, "Add", **{"한글 이름__txt": f"{TOKEN}\n", f"n-{TOKEN}": "x\n"})
         text = self.survey()
@@ -312,6 +387,26 @@ class OffsetTests(Base):
         self.assertIn("First-parent commits: 60\n", text)
         self.assertIn("Commit 1\n", text)
         self.assertIn("(no message)", text)
+
+
+class PatternTests(unittest.TestCase):
+    def test_long_lines_are_quick(self):
+        size = 60_000
+        parts = ("a", "a.", "+", "=", "n", " ", "-", ":", "/", "://", "://a:", "sk-", "eyJ", "eyJ-.", "token",
+                 "token ", "token=", "password: ", "-----BEGIN ", "-----BEGIN PRIVATE ", "ghp_", "SG.", "xoxb-",
+                 "ya29.", "AKIA", "revert ", "instead ", "co-authored-by: ", "\\n", "\\", "`")
+        for part in parts:
+            with self.subTest(part):
+                line = part * (size // len(part)) + "!"
+                start = time.process_time()
+                survey.simple_hits(line, True)
+                survey.part_of_key([line, line])
+                survey.HUNK.match("@@ -" + line)
+                survey.REASON.search(line)
+                survey.REVERT.match(line)
+                survey.AI_TRAILER.search(line)
+                self.assertLess(time.process_time() - start, 1.5)
+        self.assertTrue(survey.URL_PASSWORD.search("postgres" + "://user:hunter22@db"))
 
 
 @needs_gitleaks
@@ -422,6 +517,51 @@ class ItemTests(Base):
         self.assertFalse(mark.exists())
 
 
+    def test_filters_of_the_repository_do_not_run(self):
+        mark, script = self.tmp / "ran", self.tmp / "run.sh"
+        script.write_text(f"#!/bin/sh\necho $1 >> '{mark}'\ncat\n")
+        script.chmod(0o755)
+        commit(self.repo, "Start", a="1\n", b="1\n", c="1\n",
+               __gitattributes="a filter=x\nb filter=y.z\nc filter=mine\n")
+        other = self.tmp / "other"
+        git(self.repo, "worktree", "add", "-q", str(other))
+        user, included = self.tmp / "user", self.tmp / "included"
+        git(self.repo, "config", "-f", str(user), "filter.mine.clean", f"{script} user")
+        git(self.repo, "config", "-f", str(included), "filter.y.z.process", f"{script} included")
+        git(self.repo, "config", "include.path", str(included))
+        git(self.repo, "config", "extensions.worktreeConfig", "true")
+        for where in ("--local", "--worktree"):
+            for key in ("clean", "smudge", "process"):
+                git(self.repo, "config", where, f"filter.x.{key}", f"{script} planted")
+            git(self.repo, "config", where, "filter.x.required", "true")
+        git(self.repo, "config", "filter.mine.clean", f"{script} planted")
+        for folder in (self.repo, other):
+            for name in "abc":
+                (folder / name).write_text("2\n")
+        with mock.patch.dict(ENV, GIT_CONFIG_GLOBAL=str(user)):
+            text = self.survey()
+            shown = self.show("worktree")
+        self.assertIn("3 filters set in this repository were not run", text)
+        self.assertIn("../other: branch other at ", text)
+        self.assertIn(", 3 uncommitted", text)
+        self.assertEqual(shown.count("+2"), 3)
+        # The user's own command for the same name still runs.
+        self.assertEqual(set(mark.read_text().split()), {"user"})
+
+    def test_filters_of_a_submodule_do_not_run(self):
+        mark = self.tmp / "ran"
+        inner = self.make("inner")
+        commit(inner, "Inner", a="1\n", __gitattributes="a filter=x\n")
+        commit(self.repo, "Start", b="1\n")
+        git(self.repo, "-c", "protocol.file.allow=always", "submodule", "add", "-q", str(inner), "sub")
+        commit(self.repo, "Add it")
+        git(self.repo / "sub", "config", "filter.x.clean", f"echo ran >> '{mark}'; cat")
+        (self.repo / "sub/a").write_text("2\n")
+        self.survey()
+        self.show("worktree")
+        self.assertFalse(mark.exists())
+
+
 @needs_gitleaks
 class GithubTests(Base):
     def setUp(self):
@@ -438,9 +578,10 @@ class GithubTests(Base):
         )
         text = self.call()
         for line in ("#1 merged 2026-02-03 OWNER A title", f"#2 merged 2026-02-03 OWNER {WITHHELD}",
-                     "#3 merged 2026-02-03 NONE A title", "#5 open OWNER Faster", "#6 open OWNER An idea"):
+                     "#3 merged 2026-02-03 NONE [outside author]", "#7 merged 2026-02-03 CONTRIBUTOR [outside author]", "#5 open OWNER Faster", "#6 open OWNER An idea"):
             self.assertIn(line, text)
         self.assertEqual(text.count("#5 "), 1)
+        self.assertNotIn("Theirs", text)
         shown = self.show("pr:1", "pr:2", "pr:3", "pr:4", "pr:5", "issue:6", "issue:7")
         self.assertEqual(shown.count("[withheld: possible secret, github-pat]"), 2)
         self.assertEqual(shown.count("withheld: outside author"), 2)
@@ -490,13 +631,42 @@ class StateTests(Base):
         code = commit(self.repo, "파일이 느리기 때문에 바꿈", a="2\n")
         commit(self.repo, f'Undo "x"\n\nThis reverts commit {code}.\n', README__md="1\n")
         text = self.survey()
-        for line in ("as of the last fetch: 3 commits", "branch side: 1", "branch main: 2",
+        for line in ("branch, as of the last fetch: 3 commits", "branch side: 1", "branch main: 2",
                      "Branches not merged into HEAD: 1\n  side ", "1 ahead", "Shallow clone: no",
                      "Commits: 3 on HEAD, 4 on all refs", "AI co-author trailer: 1 of 4",
                      "Messages that give a reason: 2", "Reverts: 1",
                      f"non-document file: {code[:7]} "):
             self.assertIn(line, text)
         self.assertIn(f"{side[:7]} ", text)
+
+    def test_tags_detached_head_and_worktrees(self):
+        commit(self.repo, "Start", a="1\n")
+        origin = self.tmp / "origin.git"
+        git(self.tmp, "init", "-q", "--bare", "--template=", str(origin))
+        git(self.repo, "remote", "add", "origin", str(origin))
+        git(self.repo, "push", "-q", "origin", "main")
+        git(self.repo, "tag", "pushed")
+        git(self.repo, "switch", "-q", "--detach")
+        commit(self.repo, "Only in a tag", a="2\n")
+        git(self.repo, "tag", "-a", "loose", "-m", "x")
+        git(self.repo, "reset", "-q", "--hard", "main")
+        here = commit(self.repo, "Only here", a="3\n")
+        one, two, gone = (self.tmp / name for name in ("one", "two", "gone"))
+        git(self.repo, "worktree", "add", "-q", "-b", "work", str(one), "main")
+        (one / "new").write_text("x\n")
+        git(self.repo, "worktree", "add", "-q", "--detach", str(two), "main")
+        there = commit(two, "Only there", a="4\n")
+        git(self.repo, "worktree", "add", "-q", "--detach", str(gone), "main")
+        shutil.rmtree(gone)
+        text = self.survey()
+        for line in ("as of the last fetch: 3 commits", "tag loose", "detached HEAD\n", "Only in a tag",
+                     f"{here[:7]} ", f"{there[:7]} ", "Other worktrees: 3",
+                     "../one: branch work at ", ", 1 uncommitted", f"../two: detached HEAD at {there[:7]}, no uncommitted",
+                     "../gone: detached HEAD at "):
+            self.assertIn(line, text)
+        self.assertRegex(text, r"\.\./gone: .*, not checked")
+        self.assertNotIn("tag pushed", text)
+        self.assertIn("Other worktrees: 3", self.survey(repo=one))
 
     def test_shallow(self):
         for n in range(3):

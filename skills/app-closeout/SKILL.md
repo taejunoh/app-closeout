@@ -47,7 +47,7 @@ One file, `docs/project-report.md`, that shows what was done and lets someone re
 1. **Survey** each repository with the script.
 2. **Read** in the order report.md gives, within its limits. Done when each section has its evidence or is known to have none, and unsaved work was looked for.
 3. **Write** the file from the template, and add one line at the top of the README that links to it. Change no other document.
-4. **Check** the file, then fix every error with the truth.
+4. **Check** the file, then fix every error with the truth. Add one `--repo` for each other repository the record cites.
 
    ```sh
    python3 -B "$S/scripts/docs_check.py" --home HOME_REPO --report docs/project-report.md

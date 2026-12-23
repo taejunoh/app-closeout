@@ -182,14 +182,44 @@ def nfc(text: str) -> str:
     return unicodedata.normalize("NFC", text)
 
 
+def git_env() -> dict[str, str]:
+    """No setting of a checked repository may run a program."""
+    keep = (
+        "GIT_CONFIG_GLOBAL", "GIT_CONFIG_SYSTEM", "GIT_CONFIG_NOSYSTEM",
+        "GIT_CEILING_DIRECTORIES",
+    )
+    env = {
+        key: value
+        for key, value in os.environ.items()
+        if key in keep or not key.startswith("GIT_")
+    }
+    env.update(
+        GIT_OPTIONAL_LOCKS="0", GIT_TERMINAL_PROMPT="0", GIT_NO_LAZY_FETCH="1",
+        GIT_NO_REPLACE_OBJECTS="1", GIT_ALLOW_PROTOCOL="none",
+        GIT_PAGER="cat", PAGER="cat", LC_ALL="C",
+    )
+    settings = (
+        ("core.hooksPath", os.devnull), ("core.fsmonitor", "false"),
+        ("core.quotePath", "false"), ("core.pager", "cat"), ("color.ui", "false"),
+    )
+    env["GIT_CONFIG_COUNT"] = str(len(settings))
+    for number, (key, value) in enumerate(settings):
+        env[f"GIT_CONFIG_KEY_{number}"] = key
+        env[f"GIT_CONFIG_VALUE_{number}"] = value
+    return env
+
+
 def git(root: Path, *args: str) -> subprocess.CompletedProcess:
     try:
-        return subprocess.run(["git", "-C", root, *args], capture_output=True)
+        return subprocess.run(
+            ["git", "--no-pager", "-C", root, *args],
+            stdin=subprocess.DEVNULL, capture_output=True, env=git_env(),
+        )
     except OSError:
         raise CannotRun("git could not be run") from None
 
 
-def load_repo(root: Path, *, home: bool = False) -> Repo:
+def load_repo(root: Path, *, home: bool = False, local: bool = False) -> Repo:
     name = "--home" if home else "--repo"
     error = CannotRun(f"a {name} path is not the top folder of a git repository")
     if not root.is_dir():
@@ -204,7 +234,7 @@ def load_repo(root: Path, *, home: bool = False) -> Repo:
     slug = None
     if not origin.returncode:
         slug = github_slug(os.fsdecode(origin.stdout).strip())
-    if slug is None and not home:
+    if slug is None and not (home or local):
         raise CannotRun(f"repository {root.name} has no GitHub origin")
     files = git(root, "ls-files", "-z")
     if files.returncode:
@@ -1015,7 +1045,7 @@ def check_report(
             add(number, "REPORT_EVIDENCE", "add an Evidence: line")
 
     # Base commits.
-    base_lines, home_found = set(), False
+    base_lines, home_found, not_given = set(), False, False
     start, _ = bounds.get("Where to look", (1, 0))
     for line, content in section("Where to look"):
         match = labelled(content, "base commit|기준 커밋")
@@ -1025,6 +1055,7 @@ def check_report(
         name = bare(match[1] or "")
         named = [r for r in given if name in repo_names(r)] if name else [doc.repo]
         if not named:
+            not_given = True
             add(
                 line,
                 "RESUME_BASE",
@@ -1077,6 +1108,13 @@ def check_report(
                     line,
                     "REF_UNKNOWN",
                     "hash not in this shallow clone, fetch the full history",
+                    "warning",
+                )
+            elif not_given:
+                add(
+                    line,
+                    "REF_UNKNOWN",
+                    "hash not checked, a named repository was not given",
                     "warning",
                 )
             else:
@@ -1147,9 +1185,10 @@ class Parser(argparse.ArgumentParser):
         self.exit(2, f"{self.prog}: invalid arguments\n")
 
 
-def load_all(home_path: Path, repo_paths: list[Path]):
+def load_all(home_path: Path, repo_paths: list[Path], *, local: bool = False):
+    """With local, a repository without a GitHub origin goes by its folder."""
     home = load_repo(home_path, home=True)
-    given = [home, *(load_repo(path) for path in repo_paths)]
+    given = [home, *(load_repo(path, local=local) for path in repo_paths)]
     roots, repos = set(), {}
     for repo in given:
         if repo.root in roots or repo.slug in repos:
@@ -1157,6 +1196,8 @@ def load_all(home_path: Path, repo_paths: list[Path]):
         roots.add(repo.root)
         if repo.slug:
             repos[repo.slug] = repo
+        elif repo is not home:
+            repos[str(repo.root)] = repo  # never equal to an owner/name
     return home, repos
 
 
@@ -1185,7 +1226,9 @@ def main(argv: list[str] | None = None) -> int:
     except SystemExit as stop:
         return stop.code
     try:
-        home, repos = load_all(args.home, args.repo)
+        home, repos = load_all(
+            args.home, args.repo, local=args.report is not None
+        )
         if args.report is None:
             files, findings = role_files(home, repos)
         else:
