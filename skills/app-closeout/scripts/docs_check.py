@@ -139,9 +139,19 @@ NO_TODO = re.compile(r"(?:none|없음)(?!\w)", re.IGNORECASE)
 NUMBERED = re.compile(r"(\s*)\d+[.)]\s+\S")
 BOLD_LINE = re.compile(r"\s*(\*\*|__)(.+?)\1\s*[:：]?\s*")
 ITEM_TITLE = re.compile(r"(decision|problem|결정|문제)\s*[:：]", re.IGNORECASE)
+# "### Key decisions" and "### Hard problems" hold numbered items.
+ITEM_GROUPS = {
+    "key decisions": "decision", "중요한 결정": "decision",
+    "hard problems": "problem", "막혔던 문제": "problem",
+}
+ITEM_NUMBER = re.compile(r"\d+\.\s")
+# "**Results:** ...", which ends the item before it.
+BOLD_LABEL = re.compile(
+    r" {0,3}(\*\*|__)(?:(?!\1).)+?(?:[:：]\1|\1\s*[:：]).*"
+)
 HASH = re.compile(r"(?<![0-9A-Za-z])[0-9a-fA-F]{7,40}(?![0-9A-Za-z])")
-PROSE_LIMIT = 9000  # display columns
-TIMELINE_LIMIT, DECISION_LIMIT, PROBLEM_LIMIT = 10, 5, 3
+PROSE_LIMIT = 12000  # display columns
+TIMELINE_LIMIT, DECISION_LIMIT, PROBLEM_LIMIT = 10, 3, 3
 GITLEAKS_ARGS = (
     "--redact=100", "--exit-code", "23", "--no-banner", "--no-color",
     "--log-level", "error", "--ignore-gitleaks-allow",
@@ -1031,18 +1041,45 @@ def check_report(
 
     # Decisions and problems.
     items = {"decision": [], "problem": []}
-    for number, level, title in headings:
-        match = ITEM_TITLE.match(title)
-        start, end = bounds.get("History", (0, 0))
-        if level != 3 or not match or not start < number < end:
-            continue
-        kind = {"결정": "decision", "문제": "problem"}.get(match[1], match[1])
-        items[kind].append(number)
+
+    def check_item(number, end):
         if not any(
             (m := labelled(c, "evidence|근거")) and bare(m[2]) not in ("", "-")
-            for _, c in between(number, end_of(number, 3))
+            for _, c in between(number, end)
         ):
             add(number, "REPORT_EVIDENCE", "add an Evidence: line")
+
+    fourth = {n: t for n, level, t in headings if level == 4}
+    for number, level, title in headings:
+        start, end = bounds.get("History", (0, 0))
+        if level != 3 or not start < number < end:
+            continue
+        match = ITEM_TITLE.match(title)
+        if match:
+            kind = {"결정": "decision", "문제": "problem"}.get(match[1], match[1])
+            items[kind].append(number)
+            check_item(number, end_of(number, 3))
+            continue
+        kind = ITEM_GROUPS.get(title.rstrip(":： "))
+        if not kind:
+            continue
+        stop = end_of(number, 3)
+        starts, ends = [], []
+        for n, content in between(number, stop):
+            bold = BOLD_LINE.fullmatch(content)
+            if ITEM_NUMBER.match(fourth.get(n, "")) or (
+                bold and ITEM_NUMBER.match(bold[2])
+            ):
+                starts.append(n)
+            elif BOLD_LABEL.fullmatch(content) and not labelled(
+                content, "evidence|근거"
+            ):
+                ends.append(n)
+        if not starts:
+            add(number, "REPORT_EVIDENCE", "add a numbered item")
+        for item in starts:
+            items[kind].append(item)
+            check_item(item, min((n for n in starts + ends if n > item), default=stop))
 
     # Base commits.
     base_lines, home_found, not_given = set(), False, False

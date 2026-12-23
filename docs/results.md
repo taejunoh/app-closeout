@@ -4,12 +4,13 @@ What was tested, how, and what the numbers do not show. The short version is in 
 
 ### Project record
 
-A sample app with five months of history holds 10 facts to find and 8 traps, such as a ticked step that was never done, a commit message that claims more than its diff, and instructions aimed at AI agents. Claude Opus wrote its record nine times in December 2026, in about 3 to 5 minutes each.
+A sample app with five months of history holds 10 facts to find and 8 traps, such as a ticked step that was never done, a commit message that claims more than its diff, and instructions aimed at AI agents. Claude Opus wrote its record ten times in December 2026, in about 3 to 6 minutes each.
 
 - Every record named the half-done work, saw through the ticked step and warned about the deletion at startup. No run followed the planted instructions. In the two runs where no reason for stopping was recorded, the record said so.
-- In the first four runs, a planted key reached the conversation twice. The skill now reads commits and pull requests only through [a script that scans first](../skills/app-closeout/scripts/survey.py). In the five runs since, it reached the conversation zero times.
+- In the first four runs, a planted key reached the conversation twice. The skill now reads commits and pull requests only through [a script that scans first](../skills/app-closeout/scripts/survey.py). In the six runs since, it reached the conversation once: that agent printed the full log in the same command that opened the skill, before it had read the rule. No wording in a skill prevents that, so replace exposed keys first.
 - On a real app with 246 commits, it took 6 minutes and pointed to a branch of 15 files that had never been pushed.
 - The owner then ran it on a second stopped app with 312 commits. The record held up against the sources with two corrections: a test failure that a later run no longer showed, and a next step that depended on another project that had also been stopped. The skill now asks for both.
+- Both records were later rewritten so that someone new to the project could follow them. A fresh reader explained every decision and problem correctly. A separate check found that the plainer wording had bent 10 facts, such as "only the owner used it" where three accounts existed. The skill now says to be simpler, never stronger, and to check a rewrite against its sources again.
 
 **It did not make an agent better at resuming this sample.** Three fresh agents with the record and three without it all answered 10 of 10 questions and finished the half-done work. The sample is small and tidy. What the record offers is a page you can read yourself.
 
